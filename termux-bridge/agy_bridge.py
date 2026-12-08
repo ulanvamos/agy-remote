@@ -774,18 +774,25 @@ def _install_agy_arm64_fallback() -> Tuple[bool, str]:
             logs.append("Arşiv indirildi, çıkarılıyor...")
             extracted = False
             with tarfile.open(tar_path, "r:gz") as tf:
-                for member in tf.getmembers():
-                    if member.isfile() and Path(member.name).name == "agy":
-                        src_f = tf.extractfile(member)
-                        if src_f is not None:
-                            with open(dest_bin, "wb") as dst_f:
-                                shutil.copyfileobj(src_f, dst_f)
-                            os.chmod(dest_bin, 0o755)
-                            extracted = True
-                            break
+                members = [m for m in tf.getmembers() if m.isfile()]
+                target_member = next(
+                    (m for m in members if Path(m.name).name in ("antigravity", "agy")),
+                    max(members, key=lambda m: m.size, default=None),
+                )
+                if target_member is not None:
+                    src_f = tf.extractfile(target_member)
+                    if src_f is not None:
+                        with open(dest_bin, "wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f)
+                        os.chmod(dest_bin, 0o755)
+                        extracted = True
             if not extracted:
-                logs.append("Hata: Arşiv içinde 'agy' ikili dosyası bulunamadı.")
+                logs.append("Hata: Arşiv içinde çalıştırılabilir dosya bulunamadı.")
                 return False, "\n".join(logs)
+        try:
+            subprocess.run([str(dest_bin), "install"], env=build_env(), timeout=20, check=False)
+        except Exception:
+            pass
         logs.append(f"Kuruldu: {dest_bin}")
         return True, "\n".join(logs)
     except Exception as exc:
