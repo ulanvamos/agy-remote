@@ -75,6 +75,7 @@
   const el = {
     app: document.getElementById("app"),
     backdrop: document.getElementById("drawer-backdrop"),
+    popoverBackdrop: document.getElementById("popover-backdrop"),
     convList: document.getElementById("conversation-list"),
     searchWrap: document.getElementById("sidebar-search-wrap"),
     searchInput: document.getElementById("sidebar-search-input"),
@@ -236,12 +237,24 @@
     } catch (_) {}
   }
 
+  function syncPopoverBackdrop() {
+    const anySheet =
+      !el.plusPopover.hidden ||
+      !el.modelPopover.hidden ||
+      !el.modePopover.hidden ||
+      !el.morePopover.hidden;
+    if (el.popoverBackdrop) {
+      el.popoverBackdrop.hidden = !(anySheet && window.innerWidth <= 640);
+    }
+  }
+
   function closeAllPopovers() {
     el.plusPopover.hidden = true;
     el.modelPopover.hidden = true;
     el.modePopover.hidden = true;
     el.morePopover.hidden = true;
     el.autoPopover.hidden = true;
+    if (el.popoverBackdrop) el.popoverBackdrop.hidden = true;
   }
 
   function escapeHtml(str) {
@@ -1040,12 +1053,18 @@
       const needsSignIn = state.connected && state.authSignedIn === false;
       el.chatMessages.innerHTML = `
         <div class="empty-state">
-          <h2>${needsSignIn ? "Sign in to Antigravity" : "What would you like to build?"}</h2>
-          <p>${needsSignIn ? "Connect your Google account to use models and Antigravity services." : "Type a prompt below or open the terminal in the top right."}</p>
-          ${needsSignIn ? `<button type="button" id="btn-empty-google-signin" class="signin-cta-btn">
+          <div class="empty-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M5.5 18.5L11.2 5.7C11.5 5 12.5 5 12.8 5.7L18.5 18.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M9.4 14.5H14.6" stroke="#8EC5FF" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </div>
+          ${needsSignIn ? `<h2>Sign in to Agy</h2>
+          <p>Connect your Google account to access models and services.</p>
+          <button type="button" id="btn-empty-google-signin" class="signin-cta-btn">
             <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.89c2.28-2.1 3.53-5.19 3.53-8.87z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.89-3c-1.08.72-2.45 1.16-4.04 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/></svg>
             <span>Continue with Google</span>
-          </button>` : ""}
+          </button>` : `<p>Ready</p>`}
         </div>
       `;
       const cta = el.chatMessages.querySelector("#btn-empty-google-signin");
@@ -1832,6 +1851,44 @@
     setTimeout(fitTerminal, 120);
   });
   el.backdrop.addEventListener("click", closeMobileDrawers);
+  if (el.popoverBackdrop) el.popoverBackdrop.addEventListener("click", closeAllPopovers);
+
+  // Touch-First Edge Swipe Gestures (Portrait & Tablet)
+  (() => {
+    let sx = 0;
+    let sy = 0;
+    let tracking = false;
+    let blocked = false;
+    document.addEventListener("touchstart", (e) => {
+      if (e.touches.length !== 1 || document.querySelector("dialog[open]")) { tracking = false; return; }
+      const t = e.touches[0];
+      sx = t.clientX;
+      sy = t.clientY;
+      tracking = true;
+      blocked = Boolean(e.target.closest(".term-keybar-scroll, .code-block pre, .md-table-wrap, .diff-viewer"));
+    }, { passive: true });
+    document.addEventListener("touchend", (e) => {
+      if (!tracking || blocked || !e.changedTouches.length) return;
+      tracking = false;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - sx;
+      const dy = t.clientY - sy;
+      if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.45) return;
+      const sidebarOpen = el.app.classList.contains("sidebar-open");
+      const auxOpen = el.app.classList.contains("aux-open");
+      if (!sidebarOpen && !auxOpen && sx <= 34 && dx >= 58 && window.innerWidth <= 840) {
+        haptic();
+        el.app.classList.add("sidebar-open");
+        el.backdrop.hidden = false;
+      } else if (sidebarOpen && dx <= -55) {
+        haptic();
+        closeMobileDrawers();
+      } else if (auxOpen && window.innerWidth <= 1020 && dx >= 80) {
+        haptic();
+        closeAuxPane();
+      }
+    }, { passive: true });
+  })();
 
   document.getElementById("btn-search-toggle").addEventListener("click", () => {
     el.searchWrap.hidden = !el.searchWrap.hidden;
@@ -1891,6 +1948,7 @@
     const wasHidden = el.morePopover.hidden;
     closeAllPopovers();
     el.morePopover.hidden = !wasHidden;
+    syncPopoverBackdrop();
   });
   el.morePopover.querySelectorAll("[data-more]").forEach((b) => {
     b.addEventListener("click", async () => {
@@ -1917,6 +1975,7 @@
     const wasHidden = el.plusPopover.hidden;
     closeAllPopovers();
     el.plusPopover.hidden = !wasHidden;
+    syncPopoverBackdrop();
   });
   document.getElementById("btn-model-picker").addEventListener("click", (e) => {
     e.stopPropagation(); haptic();
@@ -1924,12 +1983,14 @@
     closeAllPopovers();
     el.modelPopover.hidden = !wasHidden;
     if (!el.modelPopover.hidden) renderModelList();
+    syncPopoverBackdrop();
   });
   document.getElementById("btn-mode-picker").addEventListener("click", (e) => {
     e.stopPropagation(); haptic();
     const wasHidden = el.modePopover.hidden;
     closeAllPopovers();
     el.modePopover.hidden = !wasHidden;
+    syncPopoverBackdrop();
   });
 
   document.addEventListener("click", (e) => {

@@ -4,20 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
-  <title>AGY Remote</title>
+  <title>Agy</title>
   <link rel="stylesheet" href="./vendor/xterm.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div id="app" class="app-shell">
     <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    <div id="popover-backdrop" class="popover-backdrop" hidden></div>
 
     <!-- ============================================================
-         LEFT SIDEBAR (Pure #000000 OLED Black, flat minimal)
+         LEFT SIDEBAR (Pure #000000 OLED Black, touch-first minimal)
          ============================================================ -->
     <aside id="sidebar" class="sidebar" aria-label="Sidebar">
       <div class="sidebar-top">
-        <span class="sidebar-title">Local</span>
+        <div class="sidebar-brand" aria-label="Agy">
+          <span class="brand-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M5.5 18.5L11.2 5.7C11.5 5 12.5 5 12.8 5.7L18.5 18.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M9.4 14.5H14.6" stroke="#8EC5FF" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="sidebar-brand-name">Agy</span>
+        </div>
 
         <div class="mode-pill" role="tablist" aria-label="View">
           <button id="btn-nav-chat" class="mode-pill-btn is-active" type="button" title="Chat">
@@ -139,6 +148,7 @@
       </div>
 
       <div id="more-popover" class="popover-menu top-right-popover" hidden>
+        <div class="sheet-handle" aria-hidden="true"></div>
         <button type="button" class="popover-item" data-more="rename">Rename</button>
         <button type="button" class="popover-item" data-more="changes">Changes</button>
         <button type="button" class="popover-item" data-more="files">Files</button>
@@ -161,11 +171,10 @@
 
       <!-- BOTTOM COMPOSER -->
       <div class="composer-wrap">
-        <div class="ambient-glow" aria-hidden="true"></div>
-
         <div id="autocomplete-popover" class="popover-menu autocomplete-popover" hidden></div>
 
         <div id="plus-popover" class="popover-menu composer-popover-left" hidden>
+          <div class="sheet-handle" aria-hidden="true"></div>
           <button type="button" class="popover-item" data-plus="upload-file">Attach image or file</button>
           <button type="button" class="popover-item" data-plus="attach-file">Reference @file</button>
           <button type="button" class="popover-item" data-plus="open-terminal">Open Terminal</button>
@@ -180,6 +189,7 @@
         </div>
 
         <div id="model-popover" class="popover-menu model-popover" hidden>
+          <div class="sheet-handle" aria-hidden="true"></div>
           <div class="popover-head-row">
             <span class="popover-head">Model &amp; Effort</span>
             <button type="button" id="btn-refresh-models" class="mini-link-btn">Refresh</button>
@@ -198,6 +208,7 @@
         </div>
 
         <div id="mode-popover" class="popover-menu composer-popover-right" hidden>
+          <div class="sheet-handle" aria-hidden="true"></div>
           <button type="button" class="popover-item mode-choice" data-mode="auto"><span><strong>Auto</strong><small>Balanced default</small></span></button>
           <button type="button" class="popover-item mode-choice" data-mode="accept-edits"><span><strong>Accept Edits</strong><small>Auto-approve file edits</small></span></button>
           <button type="button" class="popover-item mode-choice" data-mode="plan"><span><strong>Plan</strong><small>Plan before editing</small></span></button>
@@ -205,9 +216,8 @@
         </div>
 
         <div class="composer-meta-row">
-          <button id="btn-model-picker" class="meta-text-btn" type="button">
-            <span class="meta-dot"></span>
-            <span id="composer-model-label">Default Model</span>
+          <button id="btn-model-picker" class="meta-text-btn meta-model-btn" type="button">
+            <span id="composer-model-label" class="meta-truncate">Default Model</span>
             <span id="composer-effort-badge" class="meta-muted">High</span>
             <span class="meta-chev">⌄</span>
           </button>
@@ -232,7 +242,7 @@
             <textarea
               id="prompt-input"
               rows="1"
-              placeholder="Describe what to build..."
+              placeholder="Message Agy..."
               autocomplete="off"
               autocorrect="on"
               spellcheck="false"
@@ -567,8 +577,8 @@
           </svg>
         </div>
 
-        <h3 class="auth-title">Sign in to Antigravity</h3>
-        <p class="auth-desc">Connect your Google account to unlock models and Antigravity services.</p>
+        <h3 class="auth-title">Sign in to Agy</h3>
+        <p class="auth-desc">Connect your Google account to unlock Antigravity models and services.</p>
 
         <button type="button" id="btn-google-signin" class="google-btn">
           <svg viewBox="0 0 24 24">

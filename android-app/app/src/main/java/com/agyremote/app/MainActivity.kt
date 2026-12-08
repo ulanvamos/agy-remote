@@ -215,7 +215,12 @@ class MainActivity : AppCompatActivity() {
                     """
                     (function(){
                       var pop = document.querySelector('.popover-menu:not([hidden])');
-                      if (pop) { pop.hidden = true; return 'handled'; }
+                      if (pop) {
+                        pop.hidden = true;
+                        var pbd = document.getElementById('popover-backdrop');
+                        if (pbd) pbd.hidden = true;
+                        return 'handled';
+                      }
                       var dlg = document.querySelector('dialog[open]');
                       if (dlg) { dlg.close(); return 'handled'; }
                       var app = document.getElementById('app');
@@ -319,10 +324,10 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Antigravity Responses",
+                "Agy Responses",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifies when a background agent task completes"
+                description = "Notifies when a background task completes"
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(channel)
@@ -441,7 +446,7 @@ class MainActivity : AppCompatActivity() {
         fun copyToClipboard(text: String) {
             runOnUiThread {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("AGY Remote", text))
+                cm.setPrimaryClip(ClipData.newPlainText("Agy", text))
             }
         }
 
@@ -472,7 +477,7 @@ class MainActivity : AppCompatActivity() {
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Describe what to build...")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message...")
                 }
                 try {
                     voiceLauncher.launch(intent)
