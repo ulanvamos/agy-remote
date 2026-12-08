@@ -25,8 +25,11 @@ import shutil
 import signal
 import struct
 import subprocess
+import tarfile
+import tempfile
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -749,6 +752,47 @@ def parse_models_output(raw: str) -> List[Dict[str, str]]:
     return models
 
 
+def _install_agy_arm64_fallback() -> Tuple[bool, str]:
+    """Fallback for x86_64 Android environments (WSA / Chromebook / Emulators) with ARM64 translation."""
+    manifest_url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json"
+    logs = ["Fallback: android_amd64 bulunamadı, android_arm64 paketi indiriliyor..."]
+    try:
+        with urllib.request.urlopen(manifest_url, timeout=20) as resp:
+            manifest = json.loads(resp.read().decode("utf-8"))
+        tar_url = manifest["url"]
+        ver = manifest.get("version", "latest")
+        logs.append(f"Manifest alındı: v{ver}")
+
+        target_dir = Path.home() / ".local" / "bin"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest_bin = target_dir / "agy"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tar_path = Path(tmpdir) / "agy_arm64.tar.gz"
+            with urllib.request.urlopen(tar_url, timeout=120) as r, open(tar_path, "wb") as out_f:
+                shutil.copyfileobj(r, out_f)
+            logs.append("Arşiv indirildi, çıkarılıyor...")
+            extracted = False
+            with tarfile.open(tar_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.isfile() and Path(member.name).name == "agy":
+                        src_f = tf.extractfile(member)
+                        if src_f is not None:
+                            with open(dest_bin, "wb") as dst_f:
+                                shutil.copyfileobj(src_f, dst_f)
+                            os.chmod(dest_bin, 0o755)
+                            extracted = True
+                            break
+            if not extracted:
+                logs.append("Hata: Arşiv içinde 'agy' ikili dosyası bulunamadı.")
+                return False, "\n".join(logs)
+        logs.append(f"Kuruldu: {dest_bin}")
+        return True, "\n".join(logs)
+    except Exception as exc:
+        logs.append(f"Fallback hatası: {exc}")
+        return False, "\n".join(logs)
+
+
 class BridgeServer:
     def __init__(self, host: str, port: int, token: str, ui_dir: Optional[Path] = None):
         self.host = host
@@ -1240,11 +1284,22 @@ class BridgeServer:
                 cwd=str(Path.home()),
                 timeout=180.0,
             )
+            combined = (out + ("\n" + err if err else "")).strip()
             agy_path = shutil.which(self.store.config.get("agyBin", "agy"), path=build_env().get("PATH"))
             if not agy_path:
                 local_agy = Path.home() / ".local" / "bin" / "agy"
                 if local_agy.is_file():
                     agy_path = str(local_agy)
+
+            # Automatic fallback for android_amd64 (WSA / Chromebook / x86_64 emulators with ARM64 translation)
+            if not agy_path and "android_amd64" in combined:
+                fb_ok, fb_log = await asyncio.to_thread(_install_agy_arm64_fallback)
+                combined = combined + "\n\n" + fb_log
+                if fb_ok:
+                    local_agy = Path.home() / ".local" / "bin" / "agy"
+                    if local_agy.is_file():
+                        agy_path = str(local_agy)
+
             ok = bool(agy_path) or rc == 0
             await self._send_json(
                 writer,
@@ -1253,7 +1308,7 @@ class BridgeServer:
                     "ok": ok,
                     "agyFound": bool(agy_path),
                     "agyPath": agy_path or "",
-                    "output": (out + ("\n" + err if err else "")).strip(),
+                    "output": combined,
                 },
             )
             return
