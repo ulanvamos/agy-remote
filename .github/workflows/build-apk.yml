@@ -16,6 +16,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Termux Python bridge syntax
+        run: python3 -m py_compile termux-bridge/agy_bridge.py && bash -n termux-bridge/install.sh
+
       - name: Bundle official xterm.js into Android assets (100% offline APK)
         run: |
           mkdir -p /tmp/xterm-bundle

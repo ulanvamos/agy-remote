@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY = "agy_remote_settings_v2";
+  const STORAGE_KEY = "agy_remote_settings_v3";
   const DEFAULT_SETTINGS = {
     bridgeUrl: "http://127.0.0.1:8787",
     token: "",
@@ -9,6 +9,8 @@
     termFontSize: 13,
     auxTab: "terminal",
     auxOpen: false,
+    auxWidth: 420,
+    keepAwake: false,
   };
 
   const MODE_LABELS = {
@@ -18,27 +20,36 @@
     yolo: "YOLO",
   };
 
-  const EFFORT_LABELS = {
-    "": "",
-    low: "Low",
-    medium: "Medium",
-    high: "High",
-  };
+  const EFFORT_LABELS = { "": "", low: "Low", medium: "Medium", high: "High" };
+
+  const SLASH_COMMANDS = [
+    { cmd: "/plan ", desc: "Önce adım adım plan hazırla" },
+    { cmd: "/compact", desc: "Bağlamı özetleyip sadeleştir" },
+    { cmd: "/help", desc: "CLI yardım komutları" },
+    { cmd: "/model ", desc: "Model bilgisini göster / değiştir" },
+    { cmd: "/clear", desc: "Mevcut sohbeti temizle" },
+    { cmd: "/review ", desc: "Kod değişikliklerini incele" },
+    { cmd: "/test ", desc: "Proje testlerini çalıştır" },
+  ];
 
   const COPY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
   const RETRY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`;
   const CODE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+  const SHARE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`;
   const TERM_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
 
   const state = {
     settings: loadSettings(),
     connected: false,
+    bridgeVersion: "",
     bridgeHome: "/data/data/com.termux/files/home",
     config: { agyBin: "agy", model: "", effort: "high", mode: "auto", skipPermissions: false, extraFlags: "" },
     models: [],
     projects: [],
     sessions: [],
     automations: [],
+    workspaceFilesCache: [],
+    attachments: [], // { path, name, previewUrl }
     activeProjectId: null,
     activeSessionId: null,
     activeSession: null,
@@ -47,6 +58,7 @@
     streaming: {},
     chatWs: null,
     reconnectTimer: null,
+    autoBootAttempted: false,
     termWs: null,
     term: null,
     fitAddon: null,
@@ -61,27 +73,37 @@
     searchWrap: document.getElementById("sidebar-search-wrap"),
     searchInput: document.getElementById("sidebar-search-input"),
     activeWorkspaceLabel: document.getElementById("sidebar-active-workspace"),
+    branchTag: document.getElementById("sidebar-branch-tag"),
     sidebarConnDot: document.getElementById("sidebar-conn-dot"),
     topbarTitle: document.getElementById("topbar-session-title"),
     statusPill: document.getElementById("status-pill"),
     statusSpinner: document.getElementById("status-spinner"),
     statusText: document.getElementById("status-pill-text"),
+    minimap: document.getElementById("turn-minimap"),
     chatMessages: document.getElementById("chat-messages"),
+    scrollBottomBtn: document.getElementById("btn-scroll-bottom"),
     promptInput: document.getElementById("prompt-input"),
+    attachmentsBar: document.getElementById("composer-attachments"),
+    hiddenFileInput: document.getElementById("hidden-file-input"),
     btnSend: document.getElementById("btn-send"),
     sendArrow: document.getElementById("send-icon-arrow"),
     sendStop: document.getElementById("send-icon-stop"),
     composerModelLabel: document.getElementById("composer-model-label"),
     composerEffortBadge: document.getElementById("composer-effort-badge"),
     composerModeLabel: document.getElementById("composer-mode-label"),
+    autoPopover: document.getElementById("autocomplete-popover"),
     plusPopover: document.getElementById("plus-popover"),
     modelPopover: document.getElementById("model-popover"),
     modePopover: document.getElementById("mode-popover"),
     morePopover: document.getElementById("more-popover"),
     modelList: document.getElementById("model-list"),
+    auxPane: document.getElementById("aux-pane"),
+    auxResizer: document.getElementById("aux-resizer"),
     termContainer: document.getElementById("terminal-container"),
     changesBadge: document.getElementById("aux-changes-badge"),
     changesSummary: document.getElementById("changes-summary-text"),
+    gitCommitBar: document.getElementById("git-commit-bar"),
+    gitCommitMsg: document.getElementById("git-commit-msg"),
     changesList: document.getElementById("changes-file-list"),
     diffViewer: document.getElementById("diff-viewer"),
     filesPathLabel: document.getElementById("files-current-path"),
@@ -91,6 +113,7 @@
     filePreviewCode: document.getElementById("file-preview-code"),
     pluginsContent: document.getElementById("plugins-content"),
     toast: document.getElementById("toast"),
+    renameDialog: document.getElementById("rename-dialog"),
     settingsDialog: document.getElementById("settings-dialog"),
     projectDialog: document.getElementById("project-dialog"),
     automationsDialog: document.getElementById("automations-dialog"),
@@ -125,7 +148,7 @@
     el.toast.textContent = msg;
     el.toast.classList.add("is-visible");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toast.classList.remove("is-visible"), 1900);
+    toastTimer = setTimeout(() => el.toast.classList.remove("is-visible"), 2000);
   }
 
   function copyText(text) {
@@ -140,6 +163,15 @@
     }
   }
 
+  function shareText(title, text) {
+    haptic();
+    if (nativeBridge()?.shareText) {
+      nativeBridge().shareText(title, text);
+    } else {
+      copyText(text);
+    }
+  }
+
   function apiBase() { return (state.settings.bridgeUrl || "http://127.0.0.1:8787").replace(/\/+$/, ""); }
   function wsBase() { return apiBase().replace(/^http:/i, "ws:").replace(/^https:/i, "wss:"); }
 
@@ -147,7 +179,10 @@
     const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
     if (state.settings.token) headers["Authorization"] = `Bearer ${state.settings.token}`;
     const resp = await fetch(apiBase() + path, { ...opts, headers });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => resp.statusText);
+      throw new Error(txt || `HTTP ${resp.status}`);
+    }
     return resp.json();
   }
 
@@ -158,7 +193,9 @@
     const sSub = document.getElementById("settings-bridge-sub");
     if (sDot) {
       sDot.className = "conn-dot " + (online ? "is-online" : "is-offline");
-      sLbl.textContent = online ? "Termux Köprüsü Bağlı" : "Bağlantı Kurulamadı";
+      sLbl.textContent = online
+        ? `Termux Köprüsü Bağlı${state.bridgeVersion ? ` (v${state.bridgeVersion})` : ""}`
+        : "Arka Plan Köprüsü Bekleniyor";
       sSub.textContent = apiBase();
     }
     if (online) {
@@ -169,6 +206,27 @@
       el.statusPill.classList.toggle("is-error", isErr);
       el.statusSpinner.classList.toggle("is-dot", isErr);
     }
+    updateTermuxPermissionBanner();
+  }
+
+  function updateTermuxPermissionBanner() {
+    const banner = document.getElementById("termux-perm-banner");
+    if (!banner || !nativeBridge()?.getTermuxPermissionStatus) return;
+    try {
+      const st = JSON.parse(nativeBridge().getTermuxPermissionStatus());
+      if (!st.termuxInstalled) {
+        banner.hidden = false;
+        banner.innerHTML = "<span>Termux yüklü değil</span>";
+      } else if (!st.runCommandGranted) {
+        banner.hidden = false;
+        banner.innerHTML = `<span>Otomatik arka plan başlatma için Termux izni gerekli</span><button type="button" class="mini-apply-btn" id="btn-req-termux-perm">İzin Ver</button>`;
+        banner.querySelector("#btn-req-termux-perm").addEventListener("click", () => {
+          nativeBridge().requestTermuxPermission();
+        });
+      } else {
+        banner.hidden = true;
+      }
+    } catch (_) {}
   }
 
   function closeAllPopovers() {
@@ -176,6 +234,7 @@
     el.modelPopover.hidden = true;
     el.modePopover.hidden = true;
     el.morePopover.hidden = true;
+    el.autoPopover.hidden = true;
   }
 
   function escapeHtml(str) {
@@ -203,15 +262,21 @@
     return `${Math.floor(s / 60)}m ${s % 60}s`;
   }
 
+  // Called by MainActivity.kt as soon as silent background Termux boot finishes
+  window.__onAndroidBridgeReady = () => {
+    syncAll();
+  };
+
   // -------------------------------------------------------------------------
-  // Initial Sync & WebSocket
+  // Sync & WebSocket
   // -------------------------------------------------------------------------
 
   async function syncAll() {
-    setConnUI(false, "Connecting", false);
+    setConnUI(false, "Bağlanıyor…", false);
     try {
       const health = await api("/api/health");
       state.connected = true;
+      state.bridgeVersion = health.version || "";
       if (health.home) state.bridgeHome = health.home;
 
       const data = await api("/api/state");
@@ -242,11 +307,18 @@
       connectChatWs();
       refreshModels(false);
       refreshGitChanges();
+      preloadWorkspaceFiles();
     } catch (_) {
       state.connected = false;
-      setConnUI(false, "Termux Bağlı Değil · Başlat", true);
+      // Silently try auto-starting Termux in background once on startup
+      if (!state.autoBootAttempted && nativeBridge()?.startTermuxBridge && apiBase().includes("127.0.0.1")) {
+        state.autoBootAttempted = true;
+        setConnUI(false, "Termux arka planda başlatılıyor…", false);
+      } else {
+        setConnUI(false, "Termux Başlat", true);
+      }
       clearTimeout(state.reconnectTimer);
-      state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3500);
+      state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3000);
     }
   }
 
@@ -262,9 +334,9 @@
     ws.onclose = () => {
       state.chatWs = null;
       state.connected = false;
-      setConnUI(false, "Connecting", false);
+      setConnUI(false, "Yeniden bağlanıyor…", false);
       clearTimeout(state.reconnectTimer);
-      state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3500);
+      state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3000);
     };
   }
 
@@ -324,7 +396,6 @@
       }
       renderSidebar();
       refreshGitChanges();
-
       if (document.hidden && ev.message) {
         try {
           const preview = (ev.message.text || "Yanıt hazır").replace(/[#`*_]/g, "").slice(0, 120);
@@ -335,7 +406,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Models, Effort & Mode Picker (Composer Controls)
+  // Model, Effort & Mode Picker
   // -------------------------------------------------------------------------
 
   function prettifyModel(id) {
@@ -428,7 +499,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Sidebar (Unread / Idle grouping like Antigravity 2.0)
+  // Sidebar
   // -------------------------------------------------------------------------
 
   function renderWorkspaceLabel() {
@@ -439,12 +510,10 @@
   function renderSidebar() {
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.sessions.filter((s) => !q || (s.title || "").toLowerCase().includes(q));
-
     const unread = filtered.filter((s) => s.unread || s.status === "running" || state.streaming[s.id]);
     const idle = filtered.filter((s) => !unread.includes(s));
 
     const frag = document.createDocumentFragment();
-
     const addSection = (label, list, limit = null) => {
       if (list.length === 0) return;
       const head = document.createElement("div");
@@ -460,7 +529,6 @@
           "conv-row" +
           (s.id === state.activeSessionId ? " is-active" : "") +
           (isRunning ? " is-running" : "");
-
         row.innerHTML = `
           <span class="conv-title">${escapeHtml(s.title || "New Conversation")}</span>
           ${isRunning || s.unread ? '<span class="conv-dot"></span>' : `<span class="conv-age">${formatRelTime(s.updatedAt)}</span>`}
@@ -485,7 +553,6 @@
 
     addSection("Unread", unread);
     addSection("Idle", idle, 8);
-
     el.convList.innerHTML = "";
     el.convList.appendChild(frag);
   }
@@ -507,13 +574,14 @@
       renderChat();
       updateSendButton();
       refreshGitChanges();
+      preloadWorkspaceFiles();
     } catch (_) {
       showToast("Sohbet yüklenemedi");
     }
   }
 
   // -------------------------------------------------------------------------
-  // Markdown & Clean Antigravity 2.0 Chat Stream (NO "Antigravity" header!)
+  // Rich Markdown Renderer (Tables, Blockquotes, Checklists, Headings, Code)
   // -------------------------------------------------------------------------
 
   function renderInline(text) {
@@ -529,6 +597,7 @@
     const src = String(md || "");
     const blocks = src.split(/```/);
     let html = "";
+
     blocks.forEach((chunk, idx) => {
       if (idx % 2 === 1) {
         const nl = chunk.indexOf("\n");
@@ -550,21 +619,73 @@
         `;
       } else {
         const lines = chunk.split(/\r?\n/);
-        let inUl = false, inOl = false;
+        let inUl = false, inOl = false, i = 0;
         const closeLists = () => {
           if (inUl) { html += "</ul>"; inUl = false; }
           if (inOl) { html += "</ol>"; inOl = false; }
         };
-        for (const line of lines) {
-          const t = line.trim();
-          if (!t) { closeLists(); continue; }
+
+        while (i < lines.length) {
+          const t = lines[i].trim();
+          if (!t) { closeLists(); i++; continue; }
+
+          // Markdown table detection
+          if (t.startsWith("|") && t.endsWith("|") && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+            closeLists();
+            const headers = t.slice(1, -1).split("|").map((c) => c.trim());
+            i += 2;
+            const rows = [];
+            while (i < lines.length && lines[i].trim().startsWith("|")) {
+              rows.push(lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+              i++;
+            }
+            html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead><tbody>`;
+            for (const r of rows) {
+              html += `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`;
+            }
+            html += `</tbody></table></div>`;
+            continue;
+          }
+
+          if (/^---+$|^\*\*\*+$/.test(t)) { closeLists(); html += "<hr>"; i++; continue; }
+          if (t.startsWith("> ")) {
+            closeLists();
+            const quoteLines = [];
+            while (i < lines.length && lines[i].trim().startsWith("> ")) {
+              quoteLines.push(lines[i].trim().slice(2));
+              i++;
+            }
+            html += `<blockquote>${quoteLines.map(renderInline).join("<br>")}</blockquote>`;
+            continue;
+          }
+
           const h = t.match(/^(#{1,3})\s+(.*)$/);
+          const chk = t.match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
           const ul = t.match(/^[-*•]\s+(.*)$/);
           const ol = t.match(/^\d+\.\s+(.*)$/);
-          if (h) { closeLists(); html += `<p><strong>${renderInline(h[2])}</strong></p>`; }
-          else if (ul) { if (inOl) { html += "</ol>"; inOl = false; } if (!inUl) { html += "<ul>"; inUl = true; } html += `<li>${renderInline(ul[1])}</li>`; }
-          else if (ol) { if (inUl) { html += "</ul>"; inUl = false; } if (!inOl) { html += "<ol>"; inOl = true; } html += `<li>${renderInline(ol[1])}</li>`; }
-          else { closeLists(); html += `<p>${renderInline(t)}</p>`; }
+
+          if (h) {
+            closeLists();
+            const lvl = h[1].length;
+            html += `<h${lvl}>${renderInline(h[2])}</h${lvl}>`;
+          } else if (chk) {
+            if (inOl) { html += "</ol>"; inOl = false; }
+            if (!inUl) { html += "<ul>"; inUl = true; }
+            const done = chk[1].toLowerCase() === "x";
+            html += `<li class="md-check"><span class="md-check-box ${done ? "is-done" : ""}">${done ? "✓" : ""}</span><span>${renderInline(chk[2])}</span></li>`;
+          } else if (ul) {
+            if (inOl) { html += "</ol>"; inOl = false; }
+            if (!inUl) { html += "<ul>"; inUl = true; }
+            html += `<li>${renderInline(ul[1])}</li>`;
+          } else if (ol) {
+            if (inUl) { html += "</ul>"; inUl = false; }
+            if (!inOl) { html += "<ol>"; inOl = true; }
+            html += `<li>${renderInline(ol[1])}</li>`;
+          } else {
+            closeLists();
+            html += `<p>${renderInline(t)}</p>`;
+          }
+          i++;
         }
         closeLists();
       }
@@ -572,10 +693,35 @@
     return html;
   }
 
+  // -------------------------------------------------------------------------
+  // Chat Render & Minimap Dots
+  // -------------------------------------------------------------------------
+
+  function renderMinimap(msgs) {
+    if (!msgs || msgs.length < 2) {
+      el.minimap.innerHTML = "";
+      return;
+    }
+    el.minimap.innerHTML = "";
+    const userMsgs = msgs.filter((m) => m.role === "user");
+    userMsgs.forEach((m, idx) => {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "minimap-dot" + (idx === userMsgs.length - 1 ? " is-active" : "");
+      dot.title = (m.text || "").slice(0, 40);
+      dot.addEventListener("click", () => {
+        const target = el.chatMessages.querySelector(`[data-msg-id="${m.id}"]`);
+        target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      el.minimap.appendChild(dot);
+    });
+  }
+
   function renderChat() {
     const sess = state.activeSession;
     const stream = sess ? state.streaming[sess.id] : null;
     const msgs = sess?.messages || [];
+    renderMinimap(msgs);
 
     if (!sess || (msgs.length === 0 && !stream)) {
       el.chatMessages.innerHTML = `
@@ -586,11 +732,12 @@
             </svg>
           </div>
           <h2>Ne üzerinde çalışalım?</h2>
-          <p>Modelini alttan seç, mesajını yaz veya sağ üstten canlı Termux terminalini aç.</p>
+          <p>Modelini alttan seç, <code>/</code> komut veya <code>@</code> dosya ekle, ya da sağ üstten canlı Termux terminalini aç.</p>
           <div class="suggestion-row">
             <button type="button" class="suggestion-chip" data-prompt="Bu projeyi analiz et ve yapısını özetle">Projeyi analiz et</button>
             <button type="button" class="suggestion-chip" data-prompt="git status ve son değişiklikleri özetle">Git durumuna bak</button>
             <button type="button" class="suggestion-chip" data-open-aux="terminal">Canlı Terminal (PTY)</button>
+            <button type="button" class="suggestion-chip" data-open-aux="changes">Değişiklikleri İncele</button>
           </div>
         </div>
       `;
@@ -604,7 +751,9 @@
     }
 
     const frag = document.createDocumentFragment();
-    for (const m of msgs) frag.appendChild(createMessageNode(m, false));
+    for (let i = 0; i < msgs.length; i++) {
+      frag.appendChild(createMessageNode(msgs[i], false, i === msgs.length - 1));
+    }
     if (stream) {
       frag.appendChild(createMessageNode({
         id: stream.assistantId,
@@ -614,14 +763,15 @@
         toolCalls: stream.toolCalls,
         workedMs: Date.now() - stream.startedAt,
         createdAt: stream.startedAt,
-      }, true));
+      }, true, true));
     }
     el.chatMessages.innerHTML = "";
     el.chatMessages.appendChild(frag);
     el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    el.scrollBottomBtn.hidden = true;
   }
 
-  function createMessageNode(m, isStreaming) {
+  function createMessageNode(m, isStreaming, isLast) {
     const row = document.createElement("div");
     row.className = "msg-row";
     row.dataset.msgId = m.id;
@@ -638,7 +788,7 @@
       foot.innerHTML = `
         <span>${formatRelTime(m.createdAt)}</span>
         <button type="button" class="msg-footer-btn" data-copy-user title="Kopyala">${COPY_SVG}</button>
-        <button type="button" class="msg-footer-btn" data-resend-user title="Tekrar gönder">${RETRY_SVG}</button>
+        <button type="button" class="msg-footer-btn" data-resend-user title="Düzenle / Tekrar gönder">${RETRY_SVG}</button>
       `;
       foot.querySelector("[data-copy-user]").addEventListener("click", () => copyText(m.text));
       foot.querySelector("[data-resend-user]").addEventListener("click", () => {
@@ -650,7 +800,7 @@
       return row;
     }
 
-    // Assistant reply: NO "Antigravity" header! Pure Antigravity 2.0 style:
+    // Pure Antigravity 2.0 Assistant Reply (NO "Antigravity" header!)
     row.classList.add("msg-assistant");
     const hasTrace = Boolean((m.thoughts && m.thoughts.trim()) || (m.toolCalls && m.toolCalls.length));
     const thoughtLabel = isStreaming
@@ -667,6 +817,8 @@
            <button type="button" class="review-btn" data-open-review>Review</button>
          </div>`
       : "";
+
+    const modelBadge = m.modelUsed ? `<span class="model-used-tag">${escapeHtml(prettifyModel(m.modelUsed))}</span>` : "";
 
     row.innerHTML = `
       <button type="button" class="thought-toggle" data-role="worked">
@@ -685,23 +837,24 @@
           : `<div class="msg-footer">
                <button type="button" class="msg-footer-btn" data-action="copy" title="Kopyala">${COPY_SVG}</button>
                <button type="button" class="msg-footer-btn" data-action="raw" title="Ham metin">${CODE_SVG}</button>
+               <button type="button" class="msg-footer-btn" data-action="share" title="Paylaş">${SHARE_SVG}</button>
+               ${isLast ? `<button type="button" class="msg-footer-btn" data-action="retry" title="Yeniden üret">${RETRY_SVG}</button>` : ""}
                <span>${formatRelTime(m.createdAt)}</span>
+               ${modelBadge}
              </div>`
       }
     `;
 
     const workedBtn = row.querySelector('[data-role="worked"]');
     const traceEl = row.querySelector('[data-role="trace"]');
-    if (hasTrace) {
-      workedBtn.addEventListener("click", () => { traceEl.hidden = !traceEl.hidden; });
-    }
+    if (hasTrace) workedBtn.addEventListener("click", () => { traceEl.hidden = !traceEl.hidden; });
 
-    row.querySelectorAll("[data-copy-code]").forEach((btn) => {
-      btn.addEventListener("click", () => copyText(decodeURIComponent(btn.dataset.copyCode)));
+    row.querySelectorAll("[data-copy-code]").forEach((b) => {
+      b.addEventListener("click", () => copyText(decodeURIComponent(b.dataset.copyCode)));
     });
-    row.querySelectorAll("[data-run-code]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const cmd = decodeURIComponent(btn.dataset.runCode).trim();
+    row.querySelectorAll("[data-run-code]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const cmd = decodeURIComponent(b.dataset.runCode).trim();
         openAuxPane("terminal");
         setTimeout(() => sendTerminalKey(cmd + "\r"), 350);
         showToast("Terminalde çalıştırıldı");
@@ -711,8 +864,19 @@
     const revBtn = row.querySelector("[data-open-review]");
     if (revBtn) revBtn.addEventListener("click", () => openAuxPane("changes"));
 
-    const copyBtn = row.querySelector('[data-action="copy"]');
-    if (copyBtn) copyBtn.addEventListener("click", () => copyText(m.text || ""));
+    row.querySelector('[data-action="copy"]')?.addEventListener("click", () => copyText(m.text || ""));
+    row.querySelector('[data-action="share"]')?.addEventListener("click", () => shareText(state.activeSession?.title || "Antigravity", m.text || ""));
+    row.querySelector('[data-action="retry"]')?.addEventListener("click", () => {
+      const msgs = state.activeSession?.messages || [];
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === "user") {
+          el.promptInput.value = msgs[i].text;
+          autoSizePrompt();
+          sendPrompt();
+          break;
+        }
+      }
+    });
 
     const rawBtn = row.querySelector('[data-action="raw"]');
     if (rawBtn) {
@@ -763,6 +927,124 @@
   }
 
   // -------------------------------------------------------------------------
+  // Attachments, Slash & @File Autocomplete
+  // -------------------------------------------------------------------------
+
+  function renderAttachments() {
+    if (state.attachments.length === 0) {
+      el.attachmentsBar.hidden = true;
+      el.attachmentsBar.innerHTML = "";
+      return;
+    }
+    el.attachmentsBar.hidden = false;
+    el.attachmentsBar.innerHTML = "";
+    state.attachments.forEach((att, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attach-chip";
+      chip.innerHTML = `
+        ${att.previewUrl ? `<img src="${att.previewUrl}" alt="">` : "<span>📎</span>"}
+        <span class="mono">${escapeHtml(att.name)}</span>
+        <button type="button" aria-label="Kaldır">×</button>
+      `;
+      chip.querySelector("button").addEventListener("click", () => {
+        state.attachments.splice(idx, 1);
+        renderAttachments();
+        updateSendButton();
+      });
+      el.attachmentsBar.appendChild(chip);
+    });
+  }
+
+  async function handleFileUpload(file) {
+    if (!file) return;
+    if (!state.connected) { showToast("Önce köprüye bağlan"); return; }
+    showToast("Yükleniyor…");
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const dataUrl = String(reader.result || "");
+        const res = await api("/api/uploads", {
+          method: "POST",
+          body: JSON.stringify({ name: file.name, dataBase64: dataUrl }),
+        });
+        state.attachments.push({
+          path: res.path,
+          name: file.name,
+          previewUrl: file.type.startsWith("image/") ? dataUrl : "",
+        });
+        renderAttachments();
+        updateSendButton();
+        showToast(`Eklendi: ${file.name}`);
+      } catch (e) {
+        showToast("Yükleme başarısız");
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function preloadWorkspaceFiles() {
+    if (!state.connected) return;
+    const proj = state.projects.find((p) => p.id === state.activeProjectId) || state.projects[0];
+    if (!proj) return;
+    try {
+      const res = await api(`/api/fs/list?path=${encodeURIComponent(proj.path)}&includeFiles=1`);
+      state.workspaceFilesCache = [...(res.files || []), ...(res.dirs || [])];
+    } catch (_) {}
+  }
+
+  function updateAutocomplete() {
+    const val = el.promptInput.value;
+    // Slash autocomplete at start
+    if (val.startsWith("/") && !val.includes(" ")) {
+      const q = val.toLowerCase();
+      const matches = SLASH_COMMANDS.filter((c) => c.cmd.toLowerCase().startsWith(q));
+      if (matches.length > 0) {
+        el.autoPopover.innerHTML = `<div class="popover-head">Slash Komutları</div>`;
+        for (const m of matches) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "popover-item";
+          b.innerHTML = `<span><strong class="mono">${escapeHtml(m.cmd.trim())}</strong><small>${escapeHtml(m.desc)}</small></span>`;
+          b.addEventListener("click", () => {
+            el.promptInput.value = m.cmd;
+            el.autoPopover.hidden = true;
+            autoSizePrompt();
+            el.promptInput.focus();
+          });
+          el.autoPopover.appendChild(b);
+        }
+        el.autoPopover.hidden = false;
+        return;
+      }
+    }
+
+    // @file autocomplete
+    const atMatch = val.match(/(?:^|\s)@([^\s]*)$/);
+    if (atMatch && state.workspaceFilesCache.length > 0) {
+      const q = atMatch[1].toLowerCase();
+      const matches = state.workspaceFilesCache.filter((f) => f.name.toLowerCase().includes(q)).slice(0, 8);
+      if (matches.length > 0) {
+        el.autoPopover.innerHTML = `<div class="popover-head">Çalışma Alanı Dosyaları</div>`;
+        for (const f of matches) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "popover-item";
+          b.innerHTML = `<span class="mono">${escapeHtml(f.name)}</span><small class="mono">${escapeHtml(f.path.split("/").slice(-2).join("/"))}</small>`;
+          b.addEventListener("click", () => {
+            el.promptInput.value = val.slice(0, val.length - atMatch[1].length) + f.path + " ";
+            el.autoPopover.hidden = true;
+            autoSizePrompt();
+            el.promptInput.focus();
+          });
+          el.autoPopover.appendChild(b);
+        }
+        el.autoPopover.hidden = false;
+        return;
+      }
+    }
+
+    el.autoPopover.hidden = true;
+  }
+
+  // -------------------------------------------------------------------------
   // Chat Actions
   // -------------------------------------------------------------------------
 
@@ -777,18 +1059,16 @@
       await loadSession(sess.id);
       closeMobileDrawers();
       el.promptInput.focus();
-    } catch (_) {
-      showToast("Termux köprüsü bağlı değil");
-    }
+    } catch (_) { showToast("Termux köprüsü bağlı değil"); }
   }
 
   function isCurrentRunning() { return Boolean(state.activeSessionId && state.streaming[state.activeSessionId]); }
 
   function updateSendButton() {
     const running = isCurrentRunning();
-    const hasText = el.promptInput.value.trim().length > 0;
+    const hasContent = el.promptInput.value.trim().length > 0 || state.attachments.length > 0;
     el.btnSend.classList.toggle("is-running", running);
-    el.btnSend.classList.toggle("has-text", !running && hasText);
+    el.btnSend.classList.toggle("has-text", !running && hasContent);
     el.sendArrow.hidden = running;
     el.sendStop.hidden = !running;
   }
@@ -800,15 +1080,32 @@
       showToast("Durduruldu");
       return;
     }
-    const prompt = el.promptInput.value.trim();
+
+    let prompt = el.promptInput.value.trim();
+    if (state.attachments.length > 0) {
+      const refs = state.attachments.map((a) => `Ek dosya: ${a.path}`).join("\n");
+      prompt = prompt ? `${prompt}\n\n${refs}` : refs;
+    }
     if (!prompt) return;
-    if (!state.connected) { showToast("Önce Termux köprüsünü başlat"); openSettingsDialog(); return; }
+
+    if (prompt === "/clear" && state.activeSessionId) {
+      el.promptInput.value = "";
+      autoSizePrompt();
+      await clearCurrentChat();
+      return;
+    }
+
+    if (!state.connected) { showToast("Termux arka planda başlatılıyor…"); triggerStartBridge(); return; }
     haptic();
     if (!state.activeSessionId) await createNewChat();
     if (!state.activeSessionId) return;
 
     el.promptInput.value = "";
+    state.attachments = [];
+    renderAttachments();
+    el.autoPopover.hidden = true;
     autoSizePrompt();
+
     try {
       await api(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/chat`, {
         method: "POST",
@@ -817,20 +1114,49 @@
     } catch (_) { showToast("Gönderilemedi"); }
   }
 
+  async function clearCurrentChat() {
+    if (!state.activeSessionId) return;
+    await api(`/api/sessions/${encodeURIComponent(state.activeSessionId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ clearMessages: true }),
+    }).catch(() => {});
+    if (state.activeSession) { state.activeSession.messages = []; renderChat(); }
+    showToast("Sohbet temizlendi");
+  }
+
+  function exportCurrentChat() {
+    if (!state.activeSession) return;
+    const title = state.activeSession.title || "Antigravity Sohbet";
+    const lines = [`# ${title}\n`];
+    for (const m of state.activeSession.messages || []) {
+      lines.push(m.role === "user" ? `## Kullanıcı\n${m.text}\n` : `## Asistan\n${m.text}\n`);
+    }
+    shareText(title, lines.join("\n"));
+  }
+
   function autoSizePrompt() {
     el.promptInput.style.height = "auto";
-    el.promptInput.style.height = Math.min(el.promptInput.scrollHeight, 160) + "px";
+    el.promptInput.style.height = Math.min(el.promptInput.scrollHeight, 165) + "px";
     updateSendButton();
   }
 
   // -------------------------------------------------------------------------
-  // Right Auxiliary Pane: Terminal, Changes (Git Diff), Files, Plugins
+  // Right Auxiliary Pane + Touch Resizer
   // -------------------------------------------------------------------------
+
+  function applyAuxWidth() {
+    if (window.innerWidth > 1020) {
+      el.auxPane.style.width = `${state.settings.auxWidth || 420}px`;
+    } else {
+      el.auxPane.style.width = "";
+    }
+  }
 
   function openAuxPane(tabName = null) {
     if (tabName) state.settings.auxTab = tabName;
     state.settings.auxOpen = true;
     saveSettings();
+    applyAuxWidth();
     el.app.classList.add("aux-open");
     if (window.innerWidth <= 1020) el.backdrop.hidden = false;
     selectAuxTab(state.settings.auxTab || "terminal");
@@ -857,6 +1183,32 @@
     } else if (tab === "plugins") refreshPlugins();
   }
 
+  // Touch & Pointer Split-Pane Resizer
+  (() => {
+    let dragging = false;
+    el.auxResizer.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      el.auxResizer.classList.add("is-dragging");
+      el.auxResizer.setPointerCapture(e.pointerId);
+    });
+    el.auxResizer.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const w = Math.max(300, Math.min(window.innerWidth * 0.62, window.innerWidth - e.clientX));
+      state.settings.auxWidth = Math.round(w);
+      el.auxPane.style.width = `${state.settings.auxWidth}px`;
+      fitTerminal();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      el.auxResizer.classList.remove("is-dragging");
+      saveSettings();
+      fitTerminal();
+    };
+    el.auxResizer.addEventListener("pointerup", endDrag);
+    el.auxResizer.addEventListener("pointercancel", endDrag);
+  })();
+
   // Terminal PTY
   function initTerminalWidget() {
     if (state.term) return;
@@ -866,7 +1218,7 @@
       cursorBlink: true,
       fontSize: state.settings.termFontSize || 13,
       fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
-      theme: { background: "#09090b", foreground: "#ececf1", cursor: "#3b82f6" },
+      theme: { background: "#08080a", foreground: "#ededf2", cursor: "#3b82f6" },
       scrollback: 3000,
     });
     if (FitCtor) { state.fitAddon = new FitCtor(); state.term.loadAddon(state.fitAddon); }
@@ -877,7 +1229,7 @@
         state.termWs.send(JSON.stringify({ type: "input", data }));
       }
     });
-    window.addEventListener("resize", fitTerminal);
+    window.addEventListener("resize", () => { applyAuxWidth(); fitTerminal(); });
   }
 
   function fitTerminal() {
@@ -926,7 +1278,7 @@
     state.term?.focus?.();
   }
 
-  // Git Changes / Diff Review
+  // Git Changes, Diff, Commit & Push
   async function refreshGitChanges() {
     if (!state.connected) return;
     const pid = state.activeProjectId || "";
@@ -935,13 +1287,24 @@
       const count = res.filesChanged || 0;
       el.changesBadge.textContent = String(count);
       el.changesBadge.hidden = count === 0;
+
+      if (res.isRepo && res.branch) {
+        el.branchTag.textContent = res.branch;
+        el.branchTag.hidden = false;
+      } else {
+        el.branchTag.hidden = true;
+      }
+
       if (!res.isRepo) {
         el.changesSummary.textContent = "Bu klasör bir Git reposu değil";
+        el.gitCommitBar.hidden = true;
         el.changesList.innerHTML = '<div style="color:#71717a;padding:12px;font-size:13px">Git deposu bulunamadı.</div>';
         el.diffViewer.hidden = true;
         return;
       }
-      el.changesSummary.innerHTML = `${count} dosya · <span class="diff-add">+${res.insertions}</span> <span class="diff-del">-${res.deletions}</span>`;
+
+      el.changesSummary.innerHTML = `⎇ <strong>${escapeHtml(res.branch || "HEAD")}</strong> · ${count} dosya · <span class="diff-add">+${res.insertions}</span> <span class="diff-del">-${res.deletions}</span>`;
+      el.gitCommitBar.hidden = count === 0;
       el.changesList.innerHTML = "";
       if (count === 0) {
         el.changesList.innerHTML = '<div style="color:#71717a;padding:12px;font-size:13px">Temiz çalışma alanı — değişiklik yok.</div>';
@@ -953,6 +1316,7 @@
         row.type = "button";
         row.className = "file-row";
         row.innerHTML = `
+          <span class="git-status-pill">${escapeHtml(f.status)}</span>
           <span class="file-row-name mono">${escapeHtml(f.path)}</span>
           <span><span class="diff-add">+${f.insertions}</span> <span class="diff-del">-${f.deletions}</span></span>
         `;
@@ -968,7 +1332,7 @@
     el.diffViewer.textContent = "Diff yükleniyor…";
     try {
       const res = await api(`/api/git/diff?projectId=${encodeURIComponent(pid)}&file=${encodeURIComponent(filePath)}`);
-      const lines = (res.diff || "(Diff boş — yeni veya untracked dosya olabilir)").split("\n");
+      const lines = (res.diff || "(Diff boş)").split("\n");
       el.diffViewer.innerHTML = lines.map((l) => {
         const esc = escapeHtml(l);
         if (l.startsWith("+") && !l.startsWith("+++")) return `<span class="diff-line-add">${esc}</span>`;
@@ -976,9 +1340,7 @@
         if (l.startsWith("@@")) return `<span class="diff-line-hunk">${esc}</span>`;
         return `<span>${esc}</span>\n`;
       }).join("");
-    } catch (e) {
-      el.diffViewer.textContent = e.message;
-    }
+    } catch (e) { el.diffViewer.textContent = e.message; }
   }
 
   // Workspace Files
@@ -993,23 +1355,19 @@
       el.filesList.innerHTML = "";
       for (const d of res.dirs || []) {
         const row = document.createElement("button");
-        row.type = "button";
-        row.className = "file-row";
+        row.type = "button"; row.className = "file-row";
         row.innerHTML = `<span class="file-row-name">📁 ${escapeHtml(d.name)}</span>`;
         row.addEventListener("click", () => loadWorkspaceFiles(d.path));
         el.filesList.appendChild(row);
       }
       for (const f of res.files || []) {
         const row = document.createElement("button");
-        row.type = "button";
-        row.className = "file-row";
+        row.type = "button"; row.className = "file-row";
         row.innerHTML = `<span class="file-row-name mono">📄 ${escapeHtml(f.name)}</span>`;
         row.addEventListener("click", () => previewWorkspaceFile(f.path));
         el.filesList.appendChild(row);
       }
-    } catch (e) {
-      el.filesList.innerHTML = `<div style="color:#f87171;padding:10px">${escapeHtml(e.message)}</div>`;
-    }
+    } catch (e) { el.filesList.innerHTML = `<div style="color:#f87171;padding:10px">${escapeHtml(e.message)}</div>`; }
   }
 
   async function previewWorkspaceFile(filePath) {
@@ -1020,12 +1378,9 @@
     try {
       const res = await api(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
       el.filePreviewCode.textContent = res.content || "";
-    } catch (e) {
-      el.filePreviewCode.textContent = e.message;
-    }
+    } catch (e) { el.filePreviewCode.textContent = e.message; }
   }
 
-  // Plugins & MCP
   async function refreshPlugins() {
     el.pluginsContent.innerHTML = '<div style="color:#71717a;padding:12px">Termux agy eklentileri okunuyor…</div>';
     try {
@@ -1035,12 +1390,10 @@
         <div class="plugins-block"><h3>Plugins (agy plugin list)</h3><pre>${escapeHtml(res.plugins || "(Yüklü eklenti yok)")}</pre></div>
         <div class="plugins-block"><h3>Agents (agy agents)</h3><pre>${escapeHtml(res.agents || "(Özel ajan yok)")}</pre></div>
       `;
-    } catch (e) {
-      el.pluginsContent.innerHTML = `<div style="color:#f87171;padding:12px">${escapeHtml(e.message)}</div>`;
-    }
+    } catch (e) { el.pluginsContent.innerHTML = `<div style="color:#f87171;padding:12px">${escapeHtml(e.message)}</div>`; }
   }
 
-  // Automations
+  // Automations Modal (Run & Delete)
   function openAutomationsDialog() {
     const list = document.getElementById("automations-list");
     list.innerHTML = "";
@@ -1052,35 +1405,54 @@
           <div class="auto-item-title">${escapeHtml(a.title)}</div>
           <div class="auto-item-prompt">${escapeHtml(a.prompt)}</div>
         </div>
-        <button type="button" class="primary-btn" style="padding:6px 12px;font-size:12.5px">Çalıştır</button>
+        <button type="button" class="primary-btn" data-run style="padding:6px 11px;font-size:12px">Çalıştır</button>
+        <button type="button" class="icon-btn icon-btn-sm" data-del title="Sil" style="color:#f87171">×</button>
       `;
-      row.querySelector("button").addEventListener("click", () => {
+      row.querySelector("[data-run]").addEventListener("click", () => {
         el.automationsDialog.close();
         el.promptInput.value = a.prompt;
         autoSizePrompt();
         sendPrompt();
+      });
+      row.querySelector("[data-del]").addEventListener("click", async () => {
+        await api(`/api/automations/${encodeURIComponent(a.id)}`, { method: "DELETE" }).catch(() => {});
+        state.automations = state.automations.filter((x) => x.id !== a.id);
+        openAutomationsDialog();
       });
       list.appendChild(row);
     }
     el.automationsDialog.showModal();
   }
 
-  // Workspace Modal
+  // Workspaces Modal (Switch, Browse & Delete)
   function openProjectDialog() {
     const saved = document.getElementById("saved-projects-list");
     saved.innerHTML = "";
     for (const p of state.projects) {
-      const row = document.createElement("button");
-      row.type = "button";
+      const row = document.createElement("div");
       row.className = "file-row";
-      row.innerHTML = `<span class="file-row-name"><strong>${escapeHtml(p.name)}</strong><br><small class="mono" style="color:#71717a">${escapeHtml(p.path)}</small></span>${p.id === state.activeProjectId ? '<span style="color:#60a5fa">✓</span>' : ""}`;
-      row.addEventListener("click", () => {
+      row.innerHTML = `
+        <span class="file-row-name"><strong>${escapeHtml(p.name)}</strong><br><small class="mono" style="color:#71717a">${escapeHtml(p.path)}</small></span>
+        ${p.id === state.activeProjectId ? '<span style="color:#60a5fa;font-weight:700">✓</span>' : ""}
+        ${state.projects.length > 1 ? '<button type="button" class="icon-btn icon-btn-sm" data-del-proj style="color:#f87171">×</button>' : ""}
+      `;
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("[data-del-proj]")) return;
         state.activeProjectId = p.id;
         state.currentFilesPath = p.path;
         renderWorkspaceLabel();
         refreshGitChanges();
+        preloadWorkspaceFiles();
         el.projectDialog.close();
         showToast(`Workspace: ${p.name}`);
+      });
+      row.querySelector("[data-del-proj]")?.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: "DELETE" }).catch(() => {});
+        state.projects = state.projects.filter((x) => x.id !== p.id);
+        if (state.activeProjectId === p.id) state.activeProjectId = state.projects[0]?.id || null;
+        renderWorkspaceLabel();
+        openProjectDialog();
       });
       saved.appendChild(row);
     }
@@ -1116,8 +1488,15 @@
     document.getElementById("cfg-bridge-token").value = state.settings.token || "";
     document.getElementById("cfg-agy-bin").value = state.config.agyBin || "agy";
     document.getElementById("cfg-extra-flags").value = state.config.extraFlags || "";
+    document.getElementById("cfg-keep-awake").checked = Boolean(state.settings.keepAwake);
     setConnUI(state.connected);
     el.settingsDialog.showModal();
+  }
+
+  function openRenameDialog() {
+    if (!state.activeSession) return;
+    document.getElementById("rename-input").value = state.activeSession.title || "";
+    el.renameDialog.showModal();
   }
 
   function closeMobileDrawers() {
@@ -1126,7 +1505,6 @@
     el.backdrop.hidden = true;
   }
 
-  // Native Voice Callback
   window.__onAndroidVoiceResult = (transcript) => {
     if (!transcript) return;
     el.promptInput.value = el.promptInput.value ? `${el.promptInput.value} ${transcript}` : transcript;
@@ -1150,8 +1528,8 @@
     haptic();
     if (nativeBridge()?.startTermuxBridge) {
       nativeBridge().startTermuxBridge();
-      showToast("Termux köprüsü başlatılıyor…");
-      setTimeout(syncAll, 1800);
+      showToast("Termux arka planda başlatılıyor…");
+      setTimeout(syncAll, 1600);
     } else {
       showToast("Termux içinde: agy-bridge start");
     }
@@ -1161,14 +1539,17 @@
   // Event Wiring
   // -------------------------------------------------------------------------
 
+  el.chatMessages.addEventListener("scroll", () => {
+    const dist = el.chatMessages.scrollHeight - el.chatMessages.scrollTop - el.chatMessages.clientHeight;
+    el.scrollBottomBtn.hidden = dist < 140;
+  });
+  el.scrollBottomBtn.addEventListener("click", () => {
+    el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+  });
+
   document.getElementById("btn-sidebar-open").addEventListener("click", () => {
-    if (window.innerWidth > 840) {
-      el.app.classList.toggle("sidebar-collapsed");
-      setTimeout(fitTerminal, 120);
-    } else {
-      el.app.classList.add("sidebar-open");
-      el.backdrop.hidden = false;
-    }
+    if (window.innerWidth > 840) { el.app.classList.toggle("sidebar-collapsed"); setTimeout(fitTerminal, 120); }
+    else { el.app.classList.add("sidebar-open"); el.backdrop.hidden = false; }
   });
   document.getElementById("btn-sidebar-collapse").addEventListener("click", () => {
     if (window.innerWidth > 840) el.app.classList.add("sidebar-collapsed");
@@ -1203,28 +1584,23 @@
     else openAuxPane(state.settings.auxTab || "changes");
   });
   document.getElementById("btn-close-aux").addEventListener("click", closeAuxPane);
+  document.querySelectorAll(".aux-tab").forEach((b) => b.addEventListener("click", () => { haptic(); selectAuxTab(b.dataset.auxTab); }));
 
-  document.querySelectorAll(".aux-tab").forEach((b) => {
-    b.addEventListener("click", () => { haptic(); selectAuxTab(b.dataset.auxTab); });
+  document.getElementById("btn-rename-title").addEventListener("click", openRenameDialog);
+  document.getElementById("rename-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const next = document.getElementById("rename-input").value.trim();
+    if (!next || !state.activeSession) return;
+    await api(`/api/sessions/${encodeURIComponent(state.activeSession.id)}`, {
+      method: "PATCH", body: JSON.stringify({ title: next }),
+    }).catch(() => {});
+    state.activeSession.title = next;
+    const s = state.sessions.find((x) => x.id === state.activeSession.id);
+    if (s) s.title = next;
+    el.topbarTitle.textContent = next;
+    renderSidebar();
+    el.renameDialog.close();
   });
-
-  // Topbar rename & more menu
-  const renameCurrent = async () => {
-    if (!state.activeSession) return;
-    const next = prompt("Yeni sohbet başlığı:", state.activeSession.title || "");
-    if (!next || !next.trim()) return;
-    try {
-      await api(`/api/sessions/${encodeURIComponent(state.activeSession.id)}`, {
-        method: "PATCH", body: JSON.stringify({ title: next.trim() }),
-      });
-      state.activeSession.title = next.trim();
-      const s = state.sessions.find((x) => x.id === state.activeSession.id);
-      if (s) s.title = next.trim();
-      el.topbarTitle.textContent = next.trim();
-      renderSidebar();
-    } catch (_) {}
-  };
-  document.getElementById("btn-rename-title").addEventListener("click", renameCurrent);
 
   document.getElementById("btn-more-menu").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1232,15 +1608,15 @@
     closeAllPopovers();
     el.morePopover.hidden = !wasHidden;
   });
-
   el.morePopover.querySelectorAll("[data-more]").forEach((b) => {
     b.addEventListener("click", async () => {
       const act = b.dataset.more;
       closeAllPopovers();
-      if (act === "rename") renameCurrent();
+      if (act === "rename") openRenameDialog();
+      else if (act === "export") exportCurrentChat();
       else if (act === "changes") openAuxPane("changes");
       else if (act === "start-bridge") triggerStartBridge();
-      else if (act === "open-termux") nativeBridge()?.openTermux?.();
+      else if (act === "clear-chat") await clearCurrentChat();
       else if (act === "delete-chat" && state.activeSessionId) {
         await api(`/api/sessions/${encodeURIComponent(state.activeSessionId)}`, { method: "DELETE" }).catch(() => {});
         state.sessions = state.sessions.filter((s) => s.id !== state.activeSessionId);
@@ -1252,7 +1628,7 @@
     });
   });
 
-  // Composer Popovers (+, Model, Mode)
+  // Composer Popovers & File Input
   document.getElementById("btn-plus").addEventListener("click", (e) => {
     e.stopPropagation(); haptic();
     const wasHidden = el.plusPopover.hidden;
@@ -1288,31 +1664,53 @@
   el.plusPopover.querySelectorAll("[data-plus]").forEach((b) => {
     b.addEventListener("click", () => {
       closeAllPopovers();
-      if (b.dataset.plus === "attach-file") openAuxPane("files");
+      if (b.dataset.plus === "upload-file") el.hiddenFileInput.click();
+      else if (b.dataset.plus === "attach-file") openAuxPane("files");
       else if (b.dataset.plus === "open-terminal") openAuxPane("terminal");
       else if (b.dataset.plus === "start-bridge") triggerStartBridge();
     });
   });
+  el.hiddenFileInput.addEventListener("change", () => {
+    const f = el.hiddenFileInput.files?.[0];
+    el.hiddenFileInput.value = "";
+    if (f) handleFileUpload(f);
+  });
 
   document.getElementById("btn-refresh-models").addEventListener("click", () => refreshModels(true));
-  document.querySelectorAll(".effort-opt").forEach((b) => {
-    b.addEventListener("click", () => selectEffort(b.dataset.effort || ""));
-  });
+  document.querySelectorAll(".effort-opt").forEach((b) => b.addEventListener("click", () => selectEffort(b.dataset.effort || "")));
   document.getElementById("btn-apply-custom-model").addEventListener("click", () => {
     const val = document.getElementById("custom-model-input").value.trim();
     if (val) { selectModel(val); document.getElementById("custom-model-input").value = ""; }
   });
-  document.querySelectorAll(".mode-choice").forEach((b) => {
-    b.addEventListener("click", () => selectMode(b.dataset.mode));
-  });
+  document.querySelectorAll(".mode-choice").forEach((b) => b.addEventListener("click", () => selectMode(b.dataset.mode)));
 
-  // Composer Input & Send
-  el.promptInput.addEventListener("input", autoSizePrompt);
+  el.promptInput.addEventListener("input", () => { autoSizePrompt(); updateAutocomplete(); });
   el.promptInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && window.innerWidth >= 768) { e.preventDefault(); sendPrompt(); }
   });
   el.btnSend.addEventListener("click", sendPrompt);
   document.getElementById("btn-mic").addEventListener("click", startVoice);
+
+  // Git Commit & Push
+  document.getElementById("btn-git-commit").addEventListener("click", async () => {
+    const msg = el.gitCommitMsg.value.trim();
+    if (!msg) { showToast("Commit mesajı yaz"); return; }
+    haptic();
+    try {
+      await api("/api/git/commit", { method: "POST", body: JSON.stringify({ projectId: state.activeProjectId || "", message: msg }) });
+      el.gitCommitMsg.value = "";
+      showToast("Commit başarılı!");
+      refreshGitChanges();
+    } catch (e) { showToast("Commit hatası"); }
+  });
+  document.getElementById("btn-git-push").addEventListener("click", async () => {
+    haptic();
+    showToast("Push gönderiliyor…");
+    try {
+      await api("/api/git/push", { method: "POST", body: JSON.stringify({ projectId: state.activeProjectId || "" }) });
+      showToast("Push tamamlandı!");
+    } catch (e) { showToast("Push başarısız"); }
+  });
 
   // Terminal Controls
   document.querySelectorAll("[data-term-mode]").forEach((b) => {
@@ -1336,7 +1734,7 @@
   });
   document.querySelectorAll(".tkey").forEach((b) => b.addEventListener("click", () => sendTerminalKey(b.dataset.seq)));
 
-  // Aux Panel Actions
+  // Aux Panel Buttons
   document.getElementById("btn-refresh-changes").addEventListener("click", refreshGitChanges);
   document.getElementById("btn-refresh-plugins").addEventListener("click", refreshPlugins);
   document.getElementById("btn-files-up").addEventListener("click", () => {
@@ -1353,11 +1751,21 @@
     showToast("Dosya prompta eklendi");
   });
 
-  // Dialogs
+  // Settings & Dialogs
   document.querySelectorAll("[data-close-dialog]").forEach((b) => {
     b.addEventListener("click", () => document.getElementById(b.dataset.closeDialog)?.close());
   });
   document.getElementById("btn-termux-start").addEventListener("click", triggerStartBridge);
+  document.getElementById("btn-termux-autoinstall").addEventListener("click", () => {
+    haptic();
+    if (nativeBridge()?.autoInstallBridge) {
+      nativeBridge().autoInstallBridge();
+      showToast("Termux arka planda kurulum/güncelleme başlattı (~10 sn)…");
+      setTimeout(syncAll, 6000);
+    } else {
+      showToast("Bu özellik Android APK içinde çalışır");
+    }
+  });
   document.getElementById("btn-termux-stop").addEventListener("click", () => { nativeBridge()?.stopTermuxBridge?.(); showToast("Durduruldu"); });
   document.getElementById("btn-termux-open").addEventListener("click", () => nativeBridge()?.openTermux?.());
 
@@ -1365,7 +1773,10 @@
     e.preventDefault();
     state.settings.bridgeUrl = document.getElementById("cfg-bridge-url").value.trim() || "http://127.0.0.1:8787";
     state.settings.token = document.getElementById("cfg-bridge-token").value.trim();
+    state.settings.keepAwake = document.getElementById("cfg-keep-awake").checked;
     saveSettings();
+    try { nativeBridge()?.keepScreenOn?.(state.settings.keepAwake); } catch (_) {}
+
     const cfgPatch = {
       agyBin: document.getElementById("cfg-agy-bin").value.trim() || "agy",
       extraFlags: document.getElementById("cfg-extra-flags").value.trim(),
@@ -1389,6 +1800,7 @@
       if (!state.projects.some((x) => x.id === proj.id)) state.projects.push(proj);
       state.activeProjectId = proj.id;
       renderWorkspaceLabel();
+      preloadWorkspaceFiles();
       el.projectDialog.close();
       showToast(`Eklendi: ${proj.name}`);
     } catch (_) { showToast("Klasör eklenemedi"); }
@@ -1409,6 +1821,7 @@
   });
 
   // Boot
+  try { nativeBridge()?.keepScreenOn?.(Boolean(state.settings.keepAwake)); } catch (_) {}
   updateComposerControls();
   if (state.settings.auxOpen && window.innerWidth > 1020) {
     openAuxPane(state.settings.auxTab || "terminal");

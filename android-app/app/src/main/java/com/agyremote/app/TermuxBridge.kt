@@ -2,10 +2,15 @@ package com.agyremote.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import java.net.HttpURLConnection
+import java.net.URL
 
 object TermuxBridge {
+    const val PERMISSION_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
     private const val TERMUX_PACKAGE = "com.termux"
     private const val RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService"
     private const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
@@ -15,9 +20,48 @@ object TermuxBridge {
     private const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
 
     private const val BRIDGE_BIN = "/data/data/com.termux/files/usr/bin/agy-bridge"
+    private const val TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash"
     private const val TERMUX_HOME = "/data/data/com.termux/files/home"
 
-    fun runBridgeAction(context: Context, action: String): Boolean {
+    fun hasRunCommandPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(context, PERMISSION_RUN_COMMAND) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isTermuxInstalled(context: Context): Boolean {
+        return try {
+            context.packageManager.getPackageInfo(TERMUX_PACKAGE, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isBridgeReachable(baseUrl: String = "http://127.0.0.1:8787"): Boolean {
+        return try {
+            val clean = baseUrl.trimEnd('/')
+            val conn = (URL("$clean/api/health").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 600
+                readTimeout = 600
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Silently executes `agy-bridge <action>` via Termux's background RunCommandService.
+     * Never opens Termux UI unless `fallbackOpenTermux` is true and permission fails.
+     */
+    fun runBridgeAction(
+        context: Context,
+        action: String,
+        silent: Boolean = false
+    ): Boolean {
         val intent = Intent(ACTION_RUN_COMMAND).apply {
             setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
             putExtra(EXTRA_PATH, BRIDGE_BIN)
@@ -25,6 +69,34 @@ object TermuxBridge {
             putExtra(EXTRA_WORKDIR, TERMUX_HOME)
             putExtra(EXTRA_BACKGROUND, true)
         }
+        return dispatchTermuxIntent(context, intent, silent, "agy-bridge $action")
+    }
+
+    /**
+     * Silently runs a bash one-liner inside Termux background to install/update and start agy-bridge.
+     */
+    fun autoInstallAndStart(context: Context): Boolean {
+        val script =
+            "mkdir -p ~/agy-remote/termux-bridge && " +
+                "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && " +
+                "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && " +
+                "bash ~/agy-remote/termux-bridge/install.sh && agy-bridge restart"
+        val intent = Intent(ACTION_RUN_COMMAND).apply {
+            setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
+            putExtra(EXTRA_PATH, TERMUX_BASH)
+            putExtra(EXTRA_ARGUMENTS, arrayOf("-lc", script))
+            putExtra(EXTRA_WORKDIR, TERMUX_HOME)
+            putExtra(EXTRA_BACKGROUND, true)
+        }
+        return dispatchTermuxIntent(context, intent, false, "otomatik kurulum")
+    }
+
+    private fun dispatchTermuxIntent(
+        context: Context,
+        intent: Intent,
+        silent: Boolean,
+        label: String
+    ): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -32,21 +104,23 @@ object TermuxBridge {
                 context.startService(intent)
             }
             true
-        } catch (sec: SecurityException) {
-            Toast.makeText(
-                context,
-                "Termux izni gerekli: ~/.termux/termux.properties -> allow-external-apps = true",
-                Toast.LENGTH_LONG
-            ).show()
-            openTermux(context)
+        } catch (_: SecurityException) {
+            if (!silent) {
+                Toast.makeText(
+                    context,
+                    "Termux arka plan izni gerekli (Termux RUN_COMMAND iznini ve allow-external-apps = true ayarını kontrol et)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             false
-        } catch (ex: Exception) {
-            Toast.makeText(
-                context,
-                "Termux bulunamadı veya köprü kurulu değil: agy-bridge $action",
-                Toast.LENGTH_LONG
-            ).show()
-            openTermux(context)
+        } catch (_: Exception) {
+            if (!silent) {
+                Toast.makeText(
+                    context,
+                    "Termux arka plan servisi başlatılamadı ($label). Termux kurulu mu?",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             false
         }
     }

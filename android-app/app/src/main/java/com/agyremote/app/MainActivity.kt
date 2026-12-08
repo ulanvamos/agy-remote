@@ -17,7 +17,9 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -38,6 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -45,6 +48,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
 
     private val prefs by lazy { getSharedPreferences("agy_remote_prefs", Context.MODE_PRIVATE) }
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var lastAutoBootAt = 0L
 
     private val voiceLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -60,14 +66,39 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private val notificationPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb == null) return@registerForActivityResult
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                val data = result.data!!
+                val clip = data.clipData
+                if (clip != null && clip.itemCount > 0) {
+                    val uris = Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+                    cb.onReceiveValue(uris)
+                } else if (data.data != null) {
+                    cb.onReceiveValue(arrayOf(data.data!!))
+                } else {
+                    cb.onReceiveValue(null)
+                }
+            } else {
+                cb.onReceiveValue(null)
+            }
+        }
+
+    private val permissionsLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            if (results[TermuxBridge.PERMISSION_RUN_COMMAND] == true) {
+                ensureTermuxBridgeRunningInBackground(force = true)
+            }
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bgDark = Color.parseColor("#0D0D0F")
+        val bgDark = Color.parseColor("#0B0B0E")
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = bgDark
         window.navigationBarColor = bgDark
@@ -77,7 +108,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         createNotificationChannel()
-        requestNotificationPermissionIfNeeded()
+        requestStartupPermissions()
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(bgDark)
@@ -127,7 +158,29 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
 
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                this@MainActivity.filePathCallback?.onReceiveValue(null)
+                this@MainActivity.filePathCallback = filePathCallback
+                return try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                    }
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "Görsel veya dosya seç"))
+                    true
+                } catch (_: Exception) {
+                    this@MainActivity.filePathCallback = null
+                    false
+                }
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
@@ -186,6 +239,79 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    override fun onResume() {
+        super.onResume()
+        ensureTermuxBridgeRunningInBackground(force = false)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        bgExecutor.shutdownNow()
+    }
+
+    private fun getSavedBridgeUrl(): String {
+        return try {
+            val raw = prefs.getString("settings_json", "") ?: ""
+            if (raw.isNotBlank()) {
+                JSONObject(raw).optString("bridgeUrl", "http://127.0.0.1:8787")
+            } else {
+                "http://127.0.0.1:8787"
+            }
+        } catch (_: Exception) {
+            "http://127.0.0.1:8787"
+        }
+    }
+
+    /**
+     * Automatically and silently boots Termux `agy-bridge` in the background whenever the user
+     * opens or resumes AGY Remote — without ever leaving the app or opening Termux!
+     */
+    private fun ensureTermuxBridgeRunningInBackground(force: Boolean) {
+        val bridgeUrl = getSavedBridgeUrl()
+        // Only auto-start local Termux bridge when pointing at loopback
+        if (!bridgeUrl.contains("127.0.0.1") && !bridgeUrl.contains("localhost")) return
+        if (!TermuxBridge.isTermuxInstalled(this)) return
+        if (!TermuxBridge.hasRunCommandPermission(this)) return
+
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAutoBootAt < 8000L) return
+        lastAutoBootAt = now
+
+        bgExecutor.execute {
+            if (!TermuxBridge.isBridgeReachable(bridgeUrl)) {
+                val started = TermuxBridge.runBridgeAction(this, "start", silent = true)
+                if (started) {
+                    // Wait briefly then notify WebView to sync immediately
+                    for (attempt in 0 until 6) {
+                        try { Thread.sleep(500) } catch (_: InterruptedException) { return@execute }
+                        if (TermuxBridge.isBridgeReachable(bridgeUrl)) {
+                            runOnUiThread {
+                                webView.evaluateJavascript("window.__onAndroidBridgeReady && window.__onAndroidBridgeReady();", null)
+                            }
+                            return@execute
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestStartupPermissions() {
+        val toRequest = mutableListOf<String>()
+        if (TermuxBridge.isTermuxInstalled(this) && !TermuxBridge.hasRunCommandPermission(this)) {
+            toRequest.add(TermuxBridge.PERMISSION_RUN_COMMAND)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (toRequest.isNotEmpty()) {
+            permissionsLauncher.launch(toRequest.toTypedArray())
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -200,29 +326,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
     inner class AndroidJsBridge {
 
         @JavascriptInterface
         fun startTermuxBridge() {
             runOnUiThread {
-                TermuxBridge.runBridgeAction(this@MainActivity, "start")
+                if (!TermuxBridge.hasRunCommandPermission(this@MainActivity)) {
+                    permissionsLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
+                    return@runOnUiThread
+                }
+                TermuxBridge.runBridgeAction(this@MainActivity, "start", silent = false)
+                ensureTermuxBridgeRunningInBackground(force = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun autoInstallBridge() {
+            runOnUiThread {
+                if (!TermuxBridge.hasRunCommandPermission(this@MainActivity)) {
+                    permissionsLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
+                    return@runOnUiThread
+                }
+                TermuxBridge.autoInstallAndStart(this@MainActivity)
             }
         }
 
         @JavascriptInterface
         fun stopTermuxBridge() {
             runOnUiThread {
-                TermuxBridge.runBridgeAction(this@MainActivity, "stop")
+                TermuxBridge.runBridgeAction(this@MainActivity, "stop", silent = false)
             }
         }
 
@@ -234,10 +366,48 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getTermuxPermissionStatus(): String {
+            return JSONObject().apply {
+                put("termuxInstalled", TermuxBridge.isTermuxInstalled(this@MainActivity))
+                put("runCommandGranted", TermuxBridge.hasRunCommandPermission(this@MainActivity))
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun requestTermuxPermission() {
+            runOnUiThread {
+                permissionsLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
+            }
+        }
+
+        @JavascriptInterface
+        fun keepScreenOn(enabled: Boolean) {
+            runOnUiThread {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun copyToClipboard(text: String) {
             runOnUiThread {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("AGY Remote", text))
+            }
+        }
+
+        @JavascriptInterface
+        fun shareText(title: String, text: String) {
+            runOnUiThread {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(sendIntent, title))
             }
         }
 
