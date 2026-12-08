@@ -117,6 +117,7 @@
     settingsDialog: document.getElementById("settings-dialog"),
     projectDialog: document.getElementById("project-dialog"),
     automationsDialog: document.getElementById("automations-dialog"),
+    wizardDialog: document.getElementById("wizard-dialog"),
   };
 
   function nativeBridge() { return window.AndroidBridge || null; }
@@ -265,7 +266,98 @@
   // Called by MainActivity.kt as soon as silent background Termux boot finishes
   window.__onAndroidBridgeReady = () => {
     syncAll();
+    if (el.wizardDialog.open) refreshWizardState();
   };
+
+  window.__onAndroidAppResume = () => {
+    if (!state.connected || el.wizardDialog.open) {
+      syncAll();
+      if (el.wizardDialog.open) refreshWizardState();
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Interactive 4-Step Termux Setup Wizard
+  // -------------------------------------------------------------------------
+
+  const BOOTSTRAP_UNLOCK_CMD =
+    'mkdir -p ~/.termux ~/agy-remote/termux-bridge && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && bash ~/agy-remote/termux-bridge/install.sh && agy-bridge start';
+
+  let wizardDismissed = false;
+  let wizardPollTimer = null;
+
+  async function refreshWizardState() {
+    let termuxInstalled = true;
+    let permGranted = true;
+    if (nativeBridge()?.getTermuxPermissionStatus) {
+      try {
+        const st = JSON.parse(nativeBridge().getTermuxPermissionStatus());
+        termuxInstalled = Boolean(st.termuxInstalled);
+        permGranted = Boolean(st.runCommandGranted);
+      } catch (_) {}
+    }
+
+    let bridgeUp = false;
+    let agyFound = false;
+    try {
+      const h = await api("/api/health");
+      bridgeUp = Boolean(h.ok);
+      agyFound = Boolean(h.agyFound);
+    } catch (_) {}
+
+    const setStep = (id, badgeId, num, done, active) => {
+      const box = document.getElementById(id);
+      const badge = document.getElementById(badgeId);
+      box.classList.toggle("is-done", done);
+      box.classList.toggle("is-active", !done && active);
+      badge.textContent = done ? "✓" : String(num);
+    };
+
+    // Step 1: Termux
+    setStep("wiz-step-termux", "wiz-badge-termux", 1, termuxInstalled, !termuxInstalled);
+    document.getElementById("wiz-desc-termux").textContent = termuxInstalled
+      ? "Termux kurulu ve hazır."
+      : "Termux bulunamadı. Resmi GitHub APK sürümünü indirip kur (Play Store sürümü eskidir).";
+    document.getElementById("btn-wiz-download-termux").hidden = termuxInstalled;
+
+    // Step 2: Permission
+    setStep("wiz-step-perm", "wiz-badge-perm", 2, termuxInstalled && permGranted, termuxInstalled && !permGranted);
+    document.getElementById("wiz-desc-perm").textContent = permGranted
+      ? "Arka plan çalıştırma izni verildi."
+      : "Termux'u hiç açmadan arka planda çalıştırabilmek için izin ver.";
+    document.getElementById("btn-wiz-req-perm").hidden = !termuxInstalled || permGranted;
+
+    // Step 3: Bridge
+    const canInstallBridge = termuxInstalled && permGranted;
+    setStep("wiz-step-bridge", "wiz-badge-bridge", 3, bridgeUp, canInstallBridge && !bridgeUp);
+    document.getElementById("wiz-desc-bridge").textContent = bridgeUp
+      ? "agy-bridge arka planda aktif ve bağlı!"
+      : "Tek dokunuşla Python + agy-bridge arka planda otomatik kurulup başlatılır.";
+    const btnAuto = document.getElementById("btn-wiz-auto-install");
+    btnAuto.hidden = bridgeUp;
+    btnAuto.disabled = !canInstallBridge;
+    if (bridgeUp) document.getElementById("wiz-unlock-box").hidden = true;
+
+    // Step 4: agy CLI
+    setStep("wiz-step-agy", "wiz-badge-agy", 4, bridgeUp && agyFound, bridgeUp && !agyFound);
+    document.getElementById("wiz-desc-agy").textContent = !bridgeUp
+      ? "Köprü bağlandığında otomatik kontrol edilir."
+      : agyFound
+        ? "Antigravity CLI (agy) bulundu ve kullanıma hazır!"
+        : "agy henüz PATH içinde görünmüyor. Uygulama içi terminalden kurabilir veya giriş yapabilirsin.";
+    document.getElementById("btn-wiz-open-term").hidden = !(bridgeUp && !agyFound);
+
+    const allReady = bridgeUp && agyFound;
+    document.getElementById("btn-wiz-done").hidden = !bridgeUp;
+    if (allReady && el.wizardDialog.open) {
+      clearInterval(wizardPollTimer);
+    }
+  }
+
+  function openWizard() {
+    if (!el.wizardDialog.open) el.wizardDialog.showModal();
+    refreshWizardState();
+  }
 
   // -------------------------------------------------------------------------
   // Sync & WebSocket
@@ -314,8 +406,19 @@
       if (!state.autoBootAttempted && nativeBridge()?.startTermuxBridge && apiBase().includes("127.0.0.1")) {
         state.autoBootAttempted = true;
         setConnUI(false, "Termux arka planda başlatılıyor…", false);
+        setTimeout(() => {
+          if (!state.connected && !wizardDismissed && nativeBridge()) {
+            openWizard();
+          }
+        }, 3200);
       } else {
         setConnUI(false, "Termux Başlat", true);
+        if (!wizardDismissed && nativeBridge() && apiBase().includes("127.0.0.1")) {
+          try {
+            const st = JSON.parse(nativeBridge().getTermuxPermissionStatus());
+            if (!st.termuxInstalled || !st.runCommandGranted) openWizard();
+          } catch (_) {}
+        }
       }
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3000);
@@ -1766,6 +1869,91 @@
       showToast("Bu özellik Android APK içinde çalışır");
     }
   });
+  document.getElementById("btn-open-wizard").addEventListener("click", () => {
+    el.settingsDialog.close();
+    openWizard();
+  });
+
+  // Setup Wizard Buttons
+  document.getElementById("btn-wiz-download-termux").addEventListener("click", () => {
+    haptic();
+    if (nativeBridge()?.openTermuxDownloadPage) nativeBridge().openTermuxDownloadPage();
+    else window.open("https://github.com/termux/termux-app/releases/latest", "_blank");
+  });
+
+  document.getElementById("btn-wiz-req-perm").addEventListener("click", () => {
+    haptic();
+    nativeBridge()?.requestTermuxPermission?.();
+    setTimeout(refreshWizardState, 1200);
+  });
+
+  document.getElementById("btn-wiz-auto-install").addEventListener("click", () => {
+    haptic();
+    const btn = document.getElementById("btn-wiz-auto-install");
+    const desc = document.getElementById("wiz-desc-bridge");
+    btn.disabled = true;
+    btn.textContent = "Kuruluyor…";
+    desc.textContent = "Termux arka planda köprüyü kurup başlatıyor (~10 sn)…";
+
+    const dispatched = nativeBridge()?.autoInstallBridge ? nativeBridge().autoInstallBridge() : false;
+    let tries = 0;
+    clearInterval(wizardPollTimer);
+    wizardPollTimer = setInterval(async () => {
+      tries++;
+      try {
+        const h = await api("/api/health");
+        if (h.ok) {
+          clearInterval(wizardPollTimer);
+          btn.disabled = false;
+          btn.textContent = "Otomatik Kur";
+          await syncAll();
+          await refreshWizardState();
+          showToast("Köprü başarıyla kuruldu ve bağlandı!");
+          return;
+        }
+      } catch (_) {}
+      if (!dispatched || tries >= 10) {
+        clearInterval(wizardPollTimer);
+        btn.disabled = false;
+        btn.textContent = "Tekrar Dene";
+        desc.textContent = "Termux ilk kurulum kilidi açık olabilir — alttaki tek dokunuşla kilidi aç:";
+        document.getElementById("wiz-unlock-box").hidden = false;
+      }
+    }, 1500);
+  });
+
+  document.getElementById("btn-wiz-unlock-termux").addEventListener("click", () => {
+    haptic();
+    copyText(BOOTSTRAP_UNLOCK_CMD);
+    showToast("Komut kopyalandı — Termux açılıyor, yapıştırıp Enter'a bas!");
+    setTimeout(() => nativeBridge()?.openTermux?.(), 350);
+  });
+
+  document.getElementById("btn-wiz-open-term").addEventListener("click", () => {
+    el.wizardDialog.close();
+    state.settings.termMode = "shell";
+    saveSettings();
+    openAuxPane("terminal");
+  });
+
+  document.getElementById("btn-wiz-recheck").addEventListener("click", async () => {
+    haptic();
+    await syncAll();
+    await refreshWizardState();
+  });
+
+  document.getElementById("btn-wiz-skip").addEventListener("click", () => {
+    wizardDismissed = true;
+    clearInterval(wizardPollTimer);
+    el.wizardDialog.close();
+  });
+
+  document.getElementById("btn-wiz-done").addEventListener("click", () => {
+    wizardDismissed = true;
+    clearInterval(wizardPollTimer);
+    el.wizardDialog.close();
+  });
+
   document.getElementById("btn-termux-stop").addEventListener("click", () => { nativeBridge()?.stopTermuxBridge?.(); showToast("Durduruldu"); });
   document.getElementById("btn-termux-open").addEventListener("click", () => nativeBridge()?.openTermux?.());
 

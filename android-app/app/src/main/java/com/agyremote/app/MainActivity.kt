@@ -242,6 +242,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ensureTermuxBridgeRunningInBackground(force = false)
+        webView.post {
+            webView.evaluateJavascript("window.__onAndroidAppResume && window.__onAndroidAppResume();", null)
+        }
     }
 
     override fun onDestroy() {
@@ -341,13 +344,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun autoInstallBridge() {
-            runOnUiThread {
-                if (!TermuxBridge.hasRunCommandPermission(this@MainActivity)) {
+        fun autoInstallBridge(): Boolean {
+            if (!TermuxBridge.hasRunCommandPermission(this@MainActivity)) {
+                runOnUiThread {
                     permissionsLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
-                    return@runOnUiThread
                 }
-                TermuxBridge.autoInstallAndStart(this@MainActivity)
+                return false
+            }
+            var ok = false
+            val latch = java.util.concurrent.CountDownLatch(1)
+            runOnUiThread {
+                ok = TermuxBridge.autoInstallAndStart(this@MainActivity)
+                latch.countDown()
+            }
+            try { latch.await(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+            return ok
+        }
+
+        @JavascriptInterface
+        fun openTermuxDownloadPage() {
+            runOnUiThread {
+                val url = "https://github.com/termux/termux-app/releases/latest"
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Tarayıcı açılamadı", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 

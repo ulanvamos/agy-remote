@@ -74,10 +74,12 @@ object TermuxBridge {
 
     /**
      * Silently runs a bash one-liner inside Termux background to install/update and start agy-bridge.
+     * Also checks python3 and installs it if missing.
      */
     fun autoInstallAndStart(context: Context): Boolean {
         val script =
-            "mkdir -p ~/agy-remote/termux-bridge && " +
+            "command -v python3 >/dev/null 2>&1 || (pkg update -y && pkg install -y python); " +
+                "mkdir -p ~/agy-remote/termux-bridge && " +
                 "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && " +
                 "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && " +
                 "bash ~/agy-remote/termux-bridge/install.sh && agy-bridge restart"
@@ -88,7 +90,7 @@ object TermuxBridge {
             putExtra(EXTRA_WORKDIR, TERMUX_HOME)
             putExtra(EXTRA_BACKGROUND, true)
         }
-        return dispatchTermuxIntent(context, intent, false, "otomatik kurulum")
+        return dispatchTermuxIntent(context, intent, true, "otomatik kurulum")
     }
 
     private fun dispatchTermuxIntent(

@@ -1179,3 +1179,71 @@ html, body {
 .fallback-term { width: 100%; height: 100%; display: flex; flex-direction: column; background: #08080a; font-family: var(--font-mono); }
 .fallback-term-out { flex: 1; overflow-y: auto; margin: 0; padding: 10px; color: #e4e4e7; font-size: 13px; white-space: pre-wrap; }
 .fallback-term-in { border-top: 1px solid var(--border); background: #121216; color: #ffffff; border-left: none; border-right: none; border-bottom: none; padding: 10px; font-family: var(--font-mono); font-size: 13.5px; outline: none; }
+
+/* ============================================================
+   TERMUX SETUP WIZARD
+   ============================================================ */
+.wizard-dialog { width: min(560px, calc(100vw - 24px)); }
+.wizard-title-row { display: flex; align-items: center; gap: 10px; }
+.wizard-intro { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+
+.wizard-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 13px;
+  background: #1c1c25;
+  border: 1px solid var(--border);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.wizard-step.is-done {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.05);
+}
+.wizard-step.is-active {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.wiz-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #272733;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.wizard-step.is-done .wiz-badge {
+  background: rgba(74, 222, 128, 0.2);
+  color: var(--green);
+}
+.wizard-step.is-active .wiz-badge {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.wiz-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.wiz-head { font-size: 14px; font-weight: 600; color: #ffffff; }
+.wiz-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.45; }
+.wiz-btn { flex-shrink: 0; padding: 7px 12px; font-size: 12.5px; align-self: center; }
+
+.wiz-unlock-box {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: #fde68a;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.wizard-footer { align-items: center; }
+

@@ -450,6 +450,7 @@
           <div class="bridge-actions">
             <button type="button" id="btn-termux-start" class="primary-btn">Arka Planda Başlat</button>
             <button type="button" id="btn-termux-autoinstall" class="ghost-btn">Otomatik Kur / Güncelle</button>
+            <button type="button" id="btn-open-wizard" class="ghost-btn">Kurulum Sihirbazı</button>
             <button type="button" id="btn-termux-stop" class="ghost-btn">Durdur</button>
             <button type="button" id="btn-termux-open" class="ghost-btn">Termux Aç</button>
           </div>
@@ -515,6 +516,80 @@
         <button type="submit" class="primary-btn">Klasörü Ekle</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- TERMUX AUTO-SETUP WIZARD MODAL -->
+  <dialog id="wizard-dialog" class="glass-dialog wizard-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <div class="wizard-title-row">
+          <div class="brand-mark" style="width:28px;height:28px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px">
+              <path d="M5 19L12 4l7 15"/><path d="M8.5 14h7"/>
+            </svg>
+          </div>
+          <h2>Termux Kurulum Sihirbazı</h2>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-dialog="wizard-dialog">✕</button>
+      </div>
+
+      <div class="dialog-body">
+        <p class="wizard-intro">
+          AGY Remote, Termux'u arka planda otomatik yönetir. Aşağıdaki adımlar tabletinde otomatik algılanır:
+        </p>
+
+        <!-- Step 1: Termux Installed -->
+        <div class="wizard-step" id="wiz-step-termux">
+          <div class="wiz-badge" id="wiz-badge-termux">1</div>
+          <div class="wiz-content">
+            <div class="wiz-head">Termux Uygulaması</div>
+            <div class="wiz-desc" id="wiz-desc-termux">Kontrol ediliyor…</div>
+          </div>
+          <button type="button" id="btn-wiz-download-termux" class="primary-btn wiz-btn">Termux İndir</button>
+        </div>
+
+        <!-- Step 2: Background Permission -->
+        <div class="wizard-step" id="wiz-step-perm">
+          <div class="wiz-badge" id="wiz-badge-perm">2</div>
+          <div class="wiz-content">
+            <div class="wiz-head">Arka Plan Çalıştırma İzni</div>
+            <div class="wiz-desc" id="wiz-desc-perm">Termux'u ekrana getirmeden çalıştırmak için 1 kez izin ver</div>
+          </div>
+          <button type="button" id="btn-wiz-req-perm" class="primary-btn wiz-btn">İzin Ver</button>
+        </div>
+
+        <!-- Step 3: Bridge Auto-Install & Start -->
+        <div class="wizard-step" id="wiz-step-bridge">
+          <div class="wiz-badge" id="wiz-badge-bridge">3</div>
+          <div class="wiz-content">
+            <div class="wiz-head">Arka Plan Köprüsü (agy-bridge)</div>
+            <div class="wiz-desc" id="wiz-desc-bridge">Python + köprüyü uygulama otomatik kurup başlatır</div>
+            <div id="wiz-unlock-box" class="wiz-unlock-box" hidden>
+              <span>Sıfır Termux ilk güvenlik kilidini açmak için dokun (komut otomatik kopyalanır, Termux'a sadece yapıştırıp Enter'a bas):</span>
+              <button type="button" id="btn-wiz-unlock-termux" class="ghost-btn" style="padding:6px 10px;font-size:12px">Kilidi Aç &amp; Termux'u Aç</button>
+            </div>
+          </div>
+          <button type="button" id="btn-wiz-auto-install" class="primary-btn wiz-btn">Otomatik Kur</button>
+        </div>
+
+        <!-- Step 4: agy CLI Check -->
+        <div class="wizard-step" id="wiz-step-agy">
+          <div class="wiz-badge" id="wiz-badge-agy">4</div>
+          <div class="wiz-content">
+            <div class="wiz-head">Antigravity CLI (agy)</div>
+            <div class="wiz-desc" id="wiz-desc-agy">Köprü bağlandığında otomatik kontrol edilir</div>
+          </div>
+          <button type="button" id="btn-wiz-open-term" class="ghost-btn wiz-btn" hidden>Terminal Aç</button>
+        </div>
+      </div>
+
+      <div class="dialog-footer wizard-footer">
+        <button type="button" id="btn-wiz-recheck" class="ghost-btn">↻ Tekrar Kontrol Et</button>
+        <div class="spacer"></div>
+        <button type="button" id="btn-wiz-skip" class="ghost-btn">Şimdilik Atla</button>
+        <button type="button" id="btn-wiz-done" class="primary-btn" hidden>Kullanmaya Başla →</button>
+      </div>
+    </div>
   </dialog>
 
   <script src="./vendor/xterm.js"></script>
