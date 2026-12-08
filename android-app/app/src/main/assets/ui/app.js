@@ -66,6 +66,10 @@
     fitAddon: null,
     currentFilesPath: "",
     previewFilePath: "",
+    authSignedIn: null,
+    authAccount: "",
+    authUrl: "",
+    authPromptDismissed: false,
   };
 
   const el = {
@@ -122,6 +126,7 @@
     projectDialog: document.getElementById("project-dialog"),
     automationsDialog: document.getElementById("automations-dialog"),
     wizardDialog: document.getElementById("wizard-dialog"),
+    authDialog: document.getElementById("auth-dialog"),
   };
 
   function nativeBridge() { return window.AndroidBridge || null; }
@@ -296,10 +301,20 @@
 
     let bridgeUp = false;
     let agyFound = false;
+    let signedIn = Boolean(state.authSignedIn);
     try {
       const h = await api("/api/health");
       bridgeUp = Boolean(h.ok);
       agyFound = Boolean(h.agyFound);
+      if (bridgeUp && agyFound) {
+        const a = await api("/api/auth/status").catch(() => null);
+        if (a && typeof a.signedIn === "boolean") {
+          signedIn = a.signedIn;
+          state.authSignedIn = a.signedIn;
+          state.authAccount = a.account || "";
+          renderAuthUI();
+        }
+      }
     } catch (_) {}
 
     const setStep = (id, badgeId, num, done, active) => {
@@ -332,17 +347,19 @@
     btnAuto.disabled = !canInstallBridge;
     if (bridgeUp) document.getElementById("wiz-unlock-box").hidden = true;
 
-    setStep("wiz-step-agy", "wiz-badge-agy", 4, bridgeUp && agyFound, bridgeUp && !agyFound);
+    setStep("wiz-step-agy", "wiz-badge-agy", 4, bridgeUp && agyFound && signedIn, bridgeUp && (!agyFound || !signedIn));
     document.getElementById("wiz-desc-agy").textContent = !bridgeUp
       ? "Checked once service connects"
-      : agyFound
-        ? "Installed and ready"
-        : "Install automatically with one tap";
+      : !agyFound
+        ? "Install automatically with one tap"
+        : signedIn
+          ? (state.authAccount ? `Signed in (${state.authAccount})` : "Installed & signed in")
+          : "Installed — sign in with Google";
     document.getElementById("btn-wiz-install-agy").hidden = !(bridgeUp && !agyFound);
-    document.getElementById("btn-wiz-open-term").hidden = !bridgeUp;
+    document.getElementById("btn-wiz-open-term").hidden = !(bridgeUp && agyFound && !signedIn);
 
     document.getElementById("btn-wiz-done").hidden = !bridgeUp;
-    if (bridgeUp && agyFound && el.wizardDialog.open) {
+    if (bridgeUp && agyFound && signedIn && el.wizardDialog.open) {
       clearInterval(wizardPollTimer);
     }
   }
@@ -350,6 +367,220 @@
   function openWizard() {
     if (!el.wizardDialog.open) el.wizardDialog.showModal();
     refreshWizardState();
+  }
+
+  // -------------------------------------------------------------------------
+  // Google Sign-In Flow (Antigravity OAuth)
+  // -------------------------------------------------------------------------
+
+  function openExternal(url) {
+    if (!url) return;
+    if (nativeBridge()?.openExternalUrl) {
+      nativeBridge().openExternalUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function setAuthStatusMsg(msg, kind = "") {
+    const node = document.getElementById("auth-status-msg");
+    if (!node) return;
+    node.textContent = msg || "";
+    node.className = "auth-status-msg" + (kind ? ` is-${kind}` : "");
+  }
+
+  function renderAuthUI() {
+    const lbl = document.getElementById("settings-auth-status");
+    const btnIn = document.getElementById("btn-settings-google-auth");
+    const btnOut = document.getElementById("btn-settings-google-logout");
+    if (lbl && btnIn && btnOut) {
+      if (!state.connected) {
+        lbl.textContent = "Connect service first";
+        btnIn.hidden = true;
+        btnOut.hidden = true;
+      } else if (state.authSignedIn === true) {
+        lbl.textContent = state.authAccount ? `Signed in as ${state.authAccount}` : "Signed in with Google";
+        btnIn.hidden = true;
+        btnOut.hidden = false;
+      } else if (state.authSignedIn === false) {
+        lbl.textContent = "Not signed in";
+        btnIn.hidden = false;
+        btnOut.hidden = true;
+      } else {
+        lbl.textContent = "Checking sign-in...";
+        btnIn.hidden = false;
+        btnOut.hidden = true;
+      }
+    }
+    if (!state.activeSession || (state.activeSession.messages || []).length === 0) {
+      renderChat();
+    }
+  }
+
+  async function checkAuthStatus(force = false, autoPrompt = false) {
+    if (!state.connected) return null;
+    try {
+      const res = await api(`/api/auth/status${force ? "?refresh=1" : ""}`);
+      state.authSignedIn = Boolean(res.signedIn);
+      state.authAccount = res.account || "";
+      if (res.pending && res.authUrl) state.authUrl = res.authUrl;
+      renderAuthUI();
+      if (
+        autoPrompt &&
+        res.agyFound &&
+        !res.signedIn &&
+        !state.authPromptDismissed &&
+        !el.wizardDialog.open &&
+        !el.authDialog.open
+      ) {
+        openAuthDialog();
+      }
+      return res;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function openAuthDialog() {
+    const codeStep = document.getElementById("auth-code-step");
+    const codeInput = document.getElementById("auth-code-input");
+    const btnGoogle = document.getElementById("btn-google-signin");
+    const btnGcp = document.getElementById("btn-gcp-signin");
+    const btnLabel = document.getElementById("btn-google-signin-label");
+    btnGoogle.disabled = false;
+    btnGcp.disabled = false;
+    btnLabel.textContent = "Continue with Google";
+    codeStep.hidden = !state.authUrl;
+    codeInput.value = "";
+    setAuthStatusMsg("");
+    if (!el.authDialog.open) el.authDialog.showModal();
+  }
+
+  async function startGoogleSignIn(method = "google") {
+    haptic();
+    const btnGoogle = document.getElementById("btn-google-signin");
+    const btnGcp = document.getElementById("btn-gcp-signin");
+    const btnLabel = document.getElementById("btn-google-signin-label");
+    const codeStep = document.getElementById("auth-code-step");
+    btnGoogle.disabled = true;
+    btnGcp.disabled = true;
+    btnLabel.textContent = "Preparing Google sign-in...";
+    setAuthStatusMsg("Starting secure sign-in session...");
+    try {
+      const res = await api("/api/auth/start", {
+        method: "POST",
+        body: JSON.stringify({ method }),
+      });
+      if (res.alreadySignedIn || res.signedIn) {
+        state.authSignedIn = true;
+        state.authAccount = res.account || "";
+        state.authUrl = "";
+        renderAuthUI();
+        if (el.authDialog.open) el.authDialog.close();
+        showToast("Already signed in");
+        refreshModels(false);
+        return;
+      }
+      if (res.authUrl) {
+        state.authUrl = res.authUrl;
+        codeStep.hidden = false;
+        setAuthStatusMsg("Opening browser... Paste the code here when done.");
+        openExternal(res.authUrl);
+        setTimeout(() => document.getElementById("auth-code-input")?.focus(), 400);
+      } else {
+        setAuthStatusMsg(res.error || "Could not start Google sign-in.", "error");
+      }
+    } catch (err) {
+      setAuthStatusMsg("Update background service in Settings, then try again.", "error");
+    } finally {
+      btnGoogle.disabled = false;
+      btnGcp.disabled = false;
+      btnLabel.textContent = "Continue with Google";
+    }
+  }
+
+  async function pasteAuthCode() {
+    haptic();
+    let text = "";
+    try {
+      if (nativeBridge()?.readClipboard) text = nativeBridge().readClipboard() || "";
+      else if (navigator.clipboard?.readText) text = await navigator.clipboard.readText();
+    } catch (_) {}
+    text = (text || "").trim();
+    if (!text) {
+      showToast("Clipboard is empty");
+      return;
+    }
+    const input = document.getElementById("auth-code-input");
+    input.value = text;
+    input.focus();
+  }
+
+  async function submitAuthCode() {
+    haptic();
+    const input = document.getElementById("auth-code-input");
+    const btn = document.getElementById("btn-auth-submit");
+    const code = (input.value || "").trim();
+    if (!code) {
+      setAuthStatusMsg("Paste the authorization code from your browser.", "error");
+      input.focus();
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Signing in...";
+    setAuthStatusMsg("Verifying with Antigravity...");
+    try {
+      const res = await api("/api/auth/code", {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+      if (res.signedIn || res.ok) {
+        state.authSignedIn = true;
+        state.authAccount = res.account || "";
+        state.authUrl = "";
+        setAuthStatusMsg("Signed in!", "ok");
+        renderAuthUI();
+        showToast("Signed in with Google");
+        setTimeout(() => {
+          if (el.authDialog.open) el.authDialog.close();
+          refreshModels(false);
+          if (el.wizardDialog.open) refreshWizardState();
+        }, 450);
+      } else {
+        setAuthStatusMsg(res.error || "Verification failed. Please retry.", "error");
+      }
+    } catch (err) {
+      let msg = "Verification failed. Please check the code and retry.";
+      try {
+        const parsed = JSON.parse(err.message);
+        if (parsed.error) msg = parsed.error;
+      } catch (_) {}
+      setAuthStatusMsg(msg, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Complete Sign In";
+    }
+  }
+
+  async function signOutGoogle() {
+    haptic();
+    const btn = document.getElementById("btn-settings-google-logout");
+    btn.disabled = true;
+    btn.textContent = "Signing out...";
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+      state.authSignedIn = false;
+      state.authAccount = "";
+      state.models = [];
+      renderAuthUI();
+      renderModelList();
+      showToast("Signed out");
+    } catch (_) {
+      showToast("Sign out failed");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sign out";
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -389,6 +620,7 @@
       refreshModels(false);
       refreshGitChanges();
       preloadWorkspaceFiles();
+      if (health.agyFound) checkAuthStatus(false, true);
     } catch (_) {
       state.connected = false;
       if (!state.autoBootAttempted && nativeBridge()?.startTermuxBridge && apiBase().includes("127.0.0.1")) {
@@ -519,6 +751,13 @@
     try {
       const res = await api("/api/models");
       state.models = Array.isArray(res.models) ? res.models : [];
+      if (res.error && /sign in/i.test(res.error)) {
+        state.authSignedIn = false;
+        renderAuthUI();
+      } else if (state.models.length > 0) {
+        state.authSignedIn = true;
+        renderAuthUI();
+      }
       renderModelList();
       if (showNotice) showToast(`${state.models.length} models loaded`);
     } catch (_) { renderModelList(); }
@@ -798,12 +1037,19 @@
     renderMinimap(msgs);
 
     if (!sess || (msgs.length === 0 && !stream)) {
+      const needsSignIn = state.connected && state.authSignedIn === false;
       el.chatMessages.innerHTML = `
         <div class="empty-state">
-          <h2>What would you like to build?</h2>
-          <p>Type a prompt below or open the terminal in the top right.</p>
+          <h2>${needsSignIn ? "Sign in to Antigravity" : "What would you like to build?"}</h2>
+          <p>${needsSignIn ? "Connect your Google account to use models and Antigravity services." : "Type a prompt below or open the terminal in the top right."}</p>
+          ${needsSignIn ? `<button type="button" id="btn-empty-google-signin" class="signin-cta-btn">
+            <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.89c2.28-2.1 3.53-5.19 3.53-8.87z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.89-3c-1.08.72-2.45 1.16-4.04 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/></svg>
+            <span>Continue with Google</span>
+          </button>` : ""}
         </div>
       `;
+      const cta = el.chatMessages.querySelector("#btn-empty-google-signin");
+      if (cta) cta.addEventListener("click", openAuthDialog);
       return;
     }
 
@@ -1099,8 +1345,14 @@
     const hasContent = el.promptInput.value.trim().length > 0 || state.attachments.length > 0;
     el.btnSend.classList.toggle("is-running", running);
     el.btnSend.classList.toggle("has-text", !running && hasContent);
-    el.sendArrow.hidden = running;
-    el.sendStop.hidden = !running;
+    el.btnSend.setAttribute("aria-label", running ? "Stop" : "Send");
+    if (running) {
+      el.sendArrow.setAttribute("hidden", "");
+      el.sendStop.removeAttribute("hidden");
+    } else {
+      el.sendArrow.removeAttribute("hidden");
+      el.sendStop.setAttribute("hidden", "");
+    }
   }
 
   async function sendPrompt() {
@@ -1513,7 +1765,9 @@
     document.getElementById("cfg-extra-flags").value = state.config.extraFlags || "";
     document.getElementById("cfg-keep-awake").checked = Boolean(state.settings.keepAwake);
     setConnUI(state.connected);
+    renderAuthUI();
     el.settingsDialog.showModal();
+    if (state.connected) checkAuthStatus(false, false);
   }
 
   function openRenameDialog() {
@@ -1870,10 +2124,33 @@
   });
   document.getElementById("btn-wiz-open-term").addEventListener("click", () => {
     el.wizardDialog.close();
-    state.settings.termMode = "agy";
-    saveSettings();
-    openAuxPane("terminal");
+    openAuthDialog();
   });
+  document.getElementById("btn-settings-google-auth").addEventListener("click", () => {
+    el.settingsDialog.close();
+    openAuthDialog();
+  });
+  document.getElementById("btn-settings-google-logout").addEventListener("click", signOutGoogle);
+
+  document.getElementById("btn-google-signin").addEventListener("click", () => startGoogleSignIn("google"));
+  document.getElementById("btn-gcp-signin").addEventListener("click", () => startGoogleSignIn("gcp"));
+  document.getElementById("btn-auth-paste").addEventListener("click", pasteAuthCode);
+  document.getElementById("btn-auth-submit").addEventListener("click", submitAuthCode);
+  document.getElementById("auth-code-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submitAuthCode(); }
+  });
+  document.getElementById("btn-auth-reopen").addEventListener("click", () => {
+    if (state.authUrl) openExternal(state.authUrl);
+  });
+  document.getElementById("btn-auth-copy-url").addEventListener("click", () => {
+    if (state.authUrl) copyText(state.authUrl);
+  });
+  const dismissAuthDialog = () => {
+    state.authPromptDismissed = true;
+    el.authDialog.close();
+  };
+  document.getElementById("btn-auth-close").addEventListener("click", dismissAuthDialog);
+  document.getElementById("btn-auth-skip").addEventListener("click", dismissAuthDialog);
   document.getElementById("btn-wiz-recheck").addEventListener("click", async () => {
     haptic();
     await syncAll();
@@ -1946,6 +2223,7 @@
 
   try { nativeBridge()?.keepScreenOn?.(Boolean(state.settings.keepAwake)); } catch (_) {}
   updateComposerControls();
+  updateSendButton();
   if (state.settings.auxOpen && window.innerWidth > 1020) {
     openAuxPane(state.settings.auxTab || "terminal");
   }

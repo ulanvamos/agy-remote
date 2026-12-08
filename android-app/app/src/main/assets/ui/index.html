@@ -56,8 +56,8 @@
 
       <div class="workspace-row">
         <button id="btn-workspace-picker" class="workspace-trigger" type="button">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
           <span id="sidebar-active-workspace">home</span>
           <span id="sidebar-branch-tag" class="branch-mini" hidden></span>
@@ -420,6 +420,17 @@
 
         <div class="hairline"></div>
 
+        <div class="settings-account-row">
+          <div class="settings-account-info">
+            <div class="settings-account-title">Google Account</div>
+            <div id="settings-auth-status" class="settings-account-sub">Checking sign-in...</div>
+          </div>
+          <button type="button" id="btn-settings-google-auth" class="primary-btn">Sign in</button>
+          <button type="button" id="btn-settings-google-logout" class="ghost-btn" hidden>Sign out</button>
+        </div>
+
+        <div class="hairline"></div>
+
         <label class="toggle-row">
           <span>Keep screen awake</span>
           <input type="checkbox" id="cfg-keep-awake">
@@ -519,12 +530,12 @@
         <div class="wiz-row" id="wiz-step-agy">
           <span class="wiz-dot" id="wiz-badge-agy">4</span>
           <div class="wiz-info">
-            <div class="wiz-name">Antigravity CLI</div>
+            <div class="wiz-name">Antigravity CLI &amp; Google Sign-In</div>
             <div class="wiz-sub" id="wiz-desc-agy">Checked once service connects</div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
             <button type="button" id="btn-wiz-install-agy" class="primary-btn wiz-action" hidden>Install</button>
-            <button type="button" id="btn-wiz-open-term" class="ghost-btn wiz-action" hidden>Sign In</button>
+            <button type="button" id="btn-wiz-open-term" class="primary-btn wiz-action" hidden>Sign in</button>
           </div>
         </div>
       </div>
@@ -534,6 +545,61 @@
         <div class="spacer"></div>
         <button type="button" id="btn-wiz-skip" class="ghost-btn">Skip</button>
         <button type="button" id="btn-wiz-done" class="primary-btn" hidden>Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- GOOGLE SIGN-IN DIALOG -->
+  <dialog id="auth-dialog" class="clean-dialog auth-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Account</h2>
+        <button type="button" class="flat-icon-btn" id="btn-auth-close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="auth-body">
+        <div class="auth-logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.89c2.28-2.1 3.53-5.19 3.53-8.87z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.89-3c-1.08.72-2.45 1.16-4.04 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
+          </svg>
+        </div>
+
+        <h3 class="auth-title">Sign in to Antigravity</h3>
+        <p class="auth-desc">Connect your Google account to unlock models and Antigravity services.</p>
+
+        <button type="button" id="btn-google-signin" class="google-btn">
+          <svg viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.89c2.28-2.1 3.53-5.19 3.53-8.87z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.89-3c-1.08.72-2.45 1.16-4.04 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
+          </svg>
+          <span id="btn-google-signin-label">Continue with Google</span>
+        </button>
+
+        <button type="button" id="btn-gcp-signin" class="auth-secondary-btn">Use a Google Cloud project</button>
+
+        <div id="auth-code-step" class="auth-code-step" hidden>
+          <div class="auth-step-hint">Complete sign-in in your browser, copy the authorization code, then paste it below:</div>
+          <div class="auth-code-row">
+            <input type="text" id="auth-code-input" class="clean-input" placeholder="Paste authorization code..." autocomplete="off" spellcheck="false">
+            <button type="button" id="btn-auth-paste" class="ghost-btn">Paste</button>
+          </div>
+          <button type="button" id="btn-auth-submit" class="primary-btn" style="width:100%;height:42px;border-radius:999px">Complete Sign In</button>
+          <div class="auth-link-row">
+            <button type="button" id="btn-auth-reopen" class="mini-link-btn">Open browser again</button>
+            <button type="button" id="btn-auth-copy-url" class="mini-link-btn">Copy link</button>
+          </div>
+        </div>
+
+        <div id="auth-status-msg" class="auth-status-msg"></div>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="button" id="btn-auth-skip" class="ghost-btn">Later</button>
       </div>
     </div>
   </dialog>

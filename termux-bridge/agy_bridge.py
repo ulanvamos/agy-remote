@@ -45,7 +45,7 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.1.3"
+VERSION = "3.1.4"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
@@ -812,6 +812,253 @@ class BridgeServer:
         self.pty_sessions: Dict[str, PtySession] = {}
         self.stream_json_supported = True
         self.started_at = now_ms()
+        self._auth_pty: Optional[PtySession] = None
+        self._auth_url: str = ""
+        self._auth_cache: Optional[Dict[str, Any]] = None
+        self._auth_cache_at: float = 0.0
+        self._auth_lock = asyncio.Lock()
+
+    def _stop_auth_pty(self) -> None:
+        if self._auth_pty is not None:
+            try:
+                self._auth_pty.stop()
+            except Exception:
+                pass
+            self._auth_pty = None
+        self._auth_url = ""
+
+    @staticmethod
+    def _extract_oauth_url(raw_text: str) -> str:
+        # 1. Prefer OSC 8 hyperlink (never wrapped by terminal width)
+        m = re.search(r"\x1b\]8;[^;\x07\x1b]*;(https://accounts\.google\.com/[^\x07\x1b\s]+)", raw_text)
+        if m:
+            url = m.group(1).strip()
+            if "state=" in url or "redirect_uri=" in url:
+                return url
+        # 2. Fallback: strip ANSI and reconstruct wrapped URL
+        clean = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw_text)
+        clean = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", clean)
+        clean = clean.replace("\r", "\n")
+        idx = clean.find("https://accounts.google.com/o/oauth2/")
+        if idx == -1:
+            return ""
+        tail = clean[idx:]
+        parts: List[str] = []
+        for line in tail.splitlines():
+            s = line.strip()
+            if not s:
+                if parts:
+                    break
+                continue
+            low = s.lower()
+            if low.startswith("copy and paste") or low.startswith("click here") or low.startswith("if you aren") or "───" in s:
+                break
+            if " " in s and not s.startswith("https://"):
+                break
+            parts.append(s.split(" ")[0])
+        url = "".join(parts)
+        if "redirect_uri=" in url and "state=" in url:
+            return url
+        return ""
+
+    @staticmethod
+    def _guess_signed_in_account() -> str:
+        # Check CLI settings for Gemini API key mode first
+        try:
+            settings_p = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+            if settings_p.is_file():
+                cfg = json.loads(settings_p.read_text(encoding="utf-8", errors="replace"))
+                if cfg.get("modelProvider") == "gemini" and os.environ.get("GEMINI_API_KEY"):
+                    return "Gemini API key"
+        except Exception:
+            pass
+        # Best-effort email lookup from local metadata (never fails)
+        for cand in (
+            Path.home() / ".gemini" / "antigravity-cli" / "jetski_state.pbtxt",
+            Path.home() / ".gemini" / "config" / "config.json",
+        ):
+            try:
+                if cand.is_file():
+                    txt = cand.read_text(encoding="utf-8", errors="replace")
+                    for m in re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", txt):
+                        low = m.lower()
+                        if not low.endswith((".example.com", ".local")) and "noreply" not in low:
+                            return m
+            except Exception:
+                pass
+        return ""
+
+    async def _check_auth_status(self, force: bool = False) -> Dict[str, Any]:
+        now_t = time.monotonic()
+        if not force and self._auth_cache is not None and (now_t - self._auth_cache_at) < 45.0:
+            cached = dict(self._auth_cache)
+            cached["pending"] = bool(self._auth_pty and self._auth_pty.alive)
+            cached["authUrl"] = self._auth_url if cached["pending"] else ""
+            return cached
+
+        agy_path = shutil.which(self.store.config.get("agyBin", "agy"), path=build_env().get("PATH"))
+        if not agy_path:
+            local_agy = Path.home() / ".local" / "bin" / "agy"
+            if local_agy.is_file():
+                agy_path = str(local_agy)
+        if not agy_path:
+            res = {"ok": True, "agyFound": False, "signedIn": False, "method": "none", "account": "", "pending": False, "authUrl": "", "error": ""}
+            self._auth_cache = res
+            self._auth_cache_at = now_t
+            return res
+
+        # Fast check for Gemini API key mode
+        try:
+            settings_p = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+            if settings_p.is_file():
+                cfg = json.loads(settings_p.read_text(encoding="utf-8", errors="replace"))
+                if cfg.get("modelProvider") == "gemini" and os.environ.get("GEMINI_API_KEY"):
+                    res = {"ok": True, "agyFound": True, "signedIn": True, "method": "api_key", "account": "Gemini API key", "pending": False, "authUrl": "", "error": ""}
+                    self._auth_cache = res
+                    self._auth_cache_at = now_t
+                    return res
+        except Exception:
+            pass
+
+        rc, out, err = await run_quick_cmd([agy_path, "models"], timeout=16.0)
+        combined = (out + "\n" + err).lower()
+        needs_login = ("please sign in" in combined) or ("not signed in" in combined) or ("unauthenticated" in combined)
+        signed_in = (not needs_login) and (rc == 0 or bool(parse_models_output(out)))
+        account = self._guess_signed_in_account() if signed_in else ""
+        res = {
+            "ok": True,
+            "agyFound": True,
+            "signedIn": signed_in,
+            "method": "google" if signed_in else "none",
+            "account": account,
+            "pending": bool(self._auth_pty and self._auth_pty.alive),
+            "authUrl": self._auth_url if (self._auth_pty and self._auth_pty.alive) else "",
+            "error": "" if signed_in else (err or out).strip()[:240],
+        }
+        self._auth_cache = res
+        self._auth_cache_at = time.monotonic()
+        return res
+
+    async def _start_google_auth(self, method: str = "google") -> Dict[str, Any]:
+        if not HAS_PTY:
+            return {"ok": False, "error": "Interactive sign-in requires Termux PTY support."}
+        async with self._auth_lock:
+            self._stop_auth_pty()
+            agy_bin = self._resolve_agy_bin()
+            sess = PtySession(term_id="__oauth__", cwd=str(Path.home()), command=[agy_bin], cols=2000, rows=40)
+            try:
+                sess.start(asyncio.get_running_loop())
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed to launch Antigravity CLI: {exc}"}
+            self._auth_pty = sess
+
+            sent_method = False
+            sent_gcp_next = False
+            deadline = time.monotonic() + 24.0
+            boot_t = time.monotonic()
+
+            while time.monotonic() < deadline and sess.alive:
+                raw = sess.get_replay_text()
+                clean = strip_ansi(raw)
+
+                if not sent_method and ("Google OAuth" in clean or "Select login method" in clean):
+                    sent_method = True
+                    await asyncio.sleep(0.25)
+                    if method == "gcp":
+                        sess.write(b"\x1b[B\r")
+                    else:
+                        sess.write(b"\r")
+                    await asyncio.sleep(0.35)
+                    continue
+
+                if method == "gcp" and sent_method and not sent_gcp_next and "Continue with Google Cloud" in clean:
+                    sent_gcp_next = True
+                    await asyncio.sleep(0.25)
+                    sess.write(b"\r")
+                    await asyncio.sleep(0.35)
+                    continue
+
+                url = self._extract_oauth_url(raw)
+                if url:
+                    await asyncio.sleep(0.35)
+                    url2 = self._extract_oauth_url(sess.get_replay_text()) or url
+                    self._auth_url = url2
+                    return {
+                        "ok": True,
+                        "status": "waiting_code",
+                        "authUrl": url2,
+                        "method": method,
+                    }
+
+                # If CLI skipped login completely after 7s, verify if already signed in
+                if not sent_method and (time.monotonic() - boot_t) > 7.5 and "not signed in" not in clean.lower():
+                    st = await self._check_auth_status(force=True)
+                    if st.get("signedIn"):
+                        self._stop_auth_pty()
+                        return {"ok": True, "alreadySignedIn": True, "signedIn": True, "account": st.get("account", "")}
+
+                await asyncio.sleep(0.25)
+
+            self._stop_auth_pty()
+            return {"ok": False, "error": "Timed out preparing Google sign-in link. Please try again."}
+
+    async def _submit_auth_code(self, code: str) -> Dict[str, Any]:
+        cleaned_code = "".join(code.strip().split())
+        if not cleaned_code:
+            return {"ok": False, "error": "Please paste the authorization code."}
+        async with self._auth_lock:
+            sess = self._auth_pty
+            if not sess or not sess.alive:
+                return {"ok": False, "error": "Sign-in session expired. Tap Continue with Google again."}
+
+            before_len = len(sess.get_replay_text())
+            sess.write((cleaned_code + "\r").encode("utf-8"))
+
+            deadline = time.monotonic() + 24.0
+            next_probe = time.monotonic() + 2.2
+
+            while time.monotonic() < deadline:
+                raw_now = sess.get_replay_text()
+                delta = strip_ansi(raw_now[before_len:]).lower()
+
+                if any(tok in delta for tok in ("invalid_grant", "invalid code", "failed to exchange", "authentication failed", "invalid authorization")):
+                    return {"ok": False, "error": "Invalid or expired code. Please try signing in again."}
+
+                if time.monotonic() >= next_probe:
+                    st = await self._check_auth_status(force=True)
+                    if st.get("signedIn"):
+                        self._stop_auth_pty()
+                        return {"ok": True, "signedIn": True, "account": st.get("account", "")}
+                    next_probe = time.monotonic() + 2.2
+
+                await asyncio.sleep(0.35)
+
+            # One last status verification
+            st = await self._check_auth_status(force=True)
+            if st.get("signedIn"):
+                self._stop_auth_pty()
+                return {"ok": True, "signedIn": True, "account": st.get("account", "")}
+            return {"ok": False, "error": "Could not verify sign-in. Double-check the code or try again."}
+
+    async def _logout_google_auth(self) -> Dict[str, Any]:
+        async with self._auth_lock:
+            self._stop_auth_pty()
+            if HAS_PTY:
+                agy_bin = self._resolve_agy_bin()
+                sess = PtySession(term_id="__logout__", cwd=str(Path.home()), command=[agy_bin], cols=120, rows=30)
+                try:
+                    sess.start(asyncio.get_running_loop())
+                    await asyncio.sleep(3.2)
+                    sess.write(b"/logout\r")
+                    await asyncio.sleep(2.2)
+                except Exception:
+                    pass
+                finally:
+                    sess.stop()
+            self._auth_cache = None
+            self._auth_cache_at = 0.0
+            st = await self._check_auth_status(force=True)
+            return {"ok": True, "signedIn": bool(st.get("signedIn")), "account": st.get("account", "")}
 
     def _check_auth(self, headers: Dict[str, str], query: Dict[str, List[str]]) -> bool:
         if not self.token:
@@ -1254,8 +1501,39 @@ class BridgeServer:
                     "home": str(Path.home()),
                     "uptimeMs": now_ms() - self.started_at,
                     "authRequired": bool(self.token),
+                    "signedIn": self._auth_cache.get("signedIn") if self._auth_cache else None,
                 },
             )
+            return
+
+        if method == "GET" and path == "/api/auth/status":
+            force = (query.get("refresh") or ["0"])[0] == "1"
+            st = await self._check_auth_status(force=force)
+            await self._send_json(writer, 200, st)
+            return
+
+        if method == "POST" and path == "/api/auth/start":
+            auth_method = str(payload.get("method", "google")).strip().lower()
+            if auth_method not in ("google", "gcp"):
+                auth_method = "google"
+            res = await self._start_google_auth(method=auth_method)
+            await self._send_json(writer, 200 if res.get("ok") else 500, res)
+            return
+
+        if method == "POST" and path == "/api/auth/code":
+            code = str(payload.get("code", ""))
+            res = await self._submit_auth_code(code)
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
+            return
+
+        if method == "POST" and path == "/api/auth/cancel":
+            self._stop_auth_pty()
+            await self._send_json(writer, 200, {"ok": True})
+            return
+
+        if method == "POST" and path == "/api/auth/logout":
+            res = await self._logout_google_auth()
+            await self._send_json(writer, 200, res)
             return
 
         if method == "GET" and path == "/api/state":

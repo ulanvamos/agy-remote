@@ -363,14 +363,38 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openTermuxDownloadPage() {
+            openExternalUrl("https://github.com/termux/termux-app/releases/latest")
+        }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return
             runOnUiThread {
-                val url = "https://github.com/termux/termux-app/releases/latest"
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
                 } catch (_: Exception) {
                     Toast.makeText(this@MainActivity, "Could not open browser", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun readClipboard(): String {
+            var result = ""
+            val latch = java.util.concurrent.CountDownLatch(1)
+            runOnUiThread {
+                try {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = cm.primaryClip
+                    if (clip != null && clip.itemCount > 0) {
+                        result = clip.getItemAt(0).coerceToText(this@MainActivity)?.toString().orEmpty()
+                    }
+                } catch (_: Exception) {}
+                latch.countDown()
+            }
+            try { latch.await(1, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+            return result
         }
 
         @JavascriptInterface
