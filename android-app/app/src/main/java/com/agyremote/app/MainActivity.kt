@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity() {
                         type = "*/*"
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
                     }
-                    fileChooserLauncher.launch(Intent.createChooser(intent, "Görsel veya dosya seç"))
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "Select image or file"))
                     true
                 } catch (_: Exception) {
                     this@MainActivity.filePathCallback = null
@@ -319,10 +319,10 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Antigravity Yanıtları",
+                "Antigravity Responses",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Termux agy görevi tamamlandığında bildirim gönderir"
+                description = "Notifies when a background agent task completes"
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(channel)
@@ -368,7 +368,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 } catch (_: Exception) {
-                    Toast.makeText(this@MainActivity, "Tarayıcı açılamadı", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Could not open browser", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -448,15 +448,14 @@ class MainActivity : AppCompatActivity() {
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Antigravity için komut söyle...")
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Describe what to build...")
                 }
                 try {
                     voiceLauncher.launch(intent)
                 } catch (_: Exception) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Bu cihazda sesli giriş servisi bulunamadı",
+                        "Voice input is not available on this device",
                         Toast.LENGTH_SHORT
                     ).show()
                 }

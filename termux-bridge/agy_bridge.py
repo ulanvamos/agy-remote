@@ -45,7 +45,7 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.1.1"
+VERSION = "3.1.3"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
@@ -140,10 +140,10 @@ class StateStore:
                 }
             ],
             "automations": [
-                {"id": "auto-git", "title": "Git Durumu & Özet", "prompt": "git status ve son değişiklikleri özetle"},
-                {"id": "auto-review", "title": "Kod İncelemesi", "prompt": "Son değişikliklerdeki olası hataları ve iyileştirmeleri incele"},
-                {"id": "auto-test", "title": "Testleri Çalıştır", "prompt": "Projedeki testleri bulup çalıştır, hata varsa özetle"},
-                {"id": "auto-arch", "title": "Mimari Özeti", "prompt": "Bu projenin klasör yapısını ve mimarisini kısa özetle"},
+                {"id": "auto-git", "title": "Git Status & Summary", "prompt": "Summarize git status and recent changes"},
+                {"id": "auto-review", "title": "Code Review", "prompt": "Review recent changes for bugs and improvements"},
+                {"id": "auto-test", "title": "Run Tests", "prompt": "Find and run the test suite, then summarize results"},
+                {"id": "auto-arch", "title": "Project Overview", "prompt": "Summarize this project's architecture and folder structure"},
             ],
         }
 
@@ -755,13 +755,13 @@ def parse_models_output(raw: str) -> List[Dict[str, str]]:
 def _install_agy_arm64_fallback() -> Tuple[bool, str]:
     """Fallback for x86_64 Android environments (WSA / Chromebook / Emulators) with ARM64 translation."""
     manifest_url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json"
-    logs = ["Fallback: android_amd64 bulunamadı, android_arm64 paketi indiriliyor..."]
+    logs = ["Fallback: downloading android_arm64 package..."]
     try:
         with urllib.request.urlopen(manifest_url, timeout=20) as resp:
             manifest = json.loads(resp.read().decode("utf-8"))
         tar_url = manifest["url"]
         ver = manifest.get("version", "latest")
-        logs.append(f"Manifest alındı: v{ver}")
+        logs.append(f"Manifest fetched: v{ver}")
 
         target_dir = Path.home() / ".local" / "bin"
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -771,7 +771,7 @@ def _install_agy_arm64_fallback() -> Tuple[bool, str]:
             tar_path = Path(tmpdir) / "agy_arm64.tar.gz"
             with urllib.request.urlopen(tar_url, timeout=120) as r, open(tar_path, "wb") as out_f:
                 shutil.copyfileobj(r, out_f)
-            logs.append("Arşiv indirildi, çıkarılıyor...")
+            logs.append("Archive downloaded, extracting...")
             extracted = False
             with tarfile.open(tar_path, "r:gz") as tf:
                 members = [m for m in tf.getmembers() if m.isfile()]
@@ -787,16 +787,16 @@ def _install_agy_arm64_fallback() -> Tuple[bool, str]:
                         os.chmod(dest_bin, 0o755)
                         extracted = True
             if not extracted:
-                logs.append("Hata: Arşiv içinde çalıştırılabilir dosya bulunamadı.")
+                logs.append("Error: executable binary not found in archive.")
                 return False, "\n".join(logs)
         try:
             subprocess.run([str(dest_bin), "install"], env=build_env(), timeout=20, check=False)
         except Exception:
             pass
-        logs.append(f"Kuruldu: {dest_bin}")
+        logs.append(f"Installed: {dest_bin}")
         return True, "\n".join(logs)
     except Exception as exc:
-        logs.append(f"Fallback hatası: {exc}")
+        logs.append(f"Fallback error: {exc}")
         return False, "\n".join(logs)
 
 
@@ -847,14 +847,14 @@ class BridgeServer:
         if not prev:
             return prompt
         recent = prev[-6:]
-        lines = ["[Önceki sohbet bağlamı]"]
+        lines = ["[Previous conversation context]"]
         for m in recent:
-            who = "Kullanıcı" if m.get("role") == "user" else "Asistan"
+            who = "User" if m.get("role") == "user" else "Assistant"
             snippet = str(m.get("text", "")).strip()
             if len(snippet) > 600:
-                snippet = snippet[:600] + "…"
+                snippet = snippet[:600] + "..."
             lines.append(f"{who}: {snippet}")
-        lines.append("\n[Yeni mesaj]\n" + prompt)
+        lines.append("\n[New message]\n" + prompt)
         return "\n".join(lines)
 
     async def run_chat_turn(self, session_id: str, prompt: str) -> None:
@@ -1030,11 +1030,11 @@ class BridgeServer:
             full_text = "".join(text_parts).strip() or final_result_text.strip()
             if not full_text:
                 if err_blob.strip():
-                    full_text = f"⚠️ CLI Hatası (exit {rc}):\n```\n{err_blob.strip()}\n```"
+                    full_text = f"CLI Error (exit {rc}):\n```\n{err_blob.strip()}\n```"
                 elif rc != 0:
-                    full_text = f"⚠️ `agy` komutu çıkış kodu {rc} ile sonlandı."
+                    full_text = f"`agy` exited with code {rc}."
                 else:
-                    full_text = "(Yanıt boş döndü)"
+                    full_text = "(Empty response)"
 
             git_sum = await get_git_summary(cwd)
             diff_badge = None
@@ -1074,7 +1074,7 @@ class BridgeServer:
             assistant_msg = {
                 "id": assistant_id,
                 "role": "assistant",
-                "text": f"⚠️ Hata: `{exc}`",
+                "text": f"Error: `{exc}`",
                 "thoughts": "",
                 "toolCalls": [],
                 "workedMs": worked_ms,
@@ -1405,7 +1405,7 @@ class BridgeServer:
             cwd = self._get_cwd_for_project(str(payload.get("projectId", "")))
             msg = str(payload.get("message", "")).strip()
             if not msg:
-                await self._send_json(writer, 400, {"error": "Commit mesajı gerekli"})
+                await self._send_json(writer, 400, {"error": "Commit message is required"})
                 return
             await run_quick_cmd(["git", "add", "-A"], cwd=cwd, timeout=10)
             rc, out, err = await run_quick_cmd(["git", "commit", "-m", msg], cwd=cwd, timeout=15)
@@ -1650,7 +1650,7 @@ class BridgeServer:
             await ws.send_json(
                 {
                     "type": "output",
-                    "data": "\r\n\x1b[33m[AGY Remote] PTY yalnızca Android Termux / Linux üzerinde çalışır.\x1b[0m\r\n",
+                    "data": "\r\n\x1b[33m[AGY Remote] PTY is only supported on Linux/Termux.\x1b[0m\r\n",
                 }
             )
             try:
@@ -1671,7 +1671,7 @@ class BridgeServer:
         try:
             pty_sess = self._get_or_create_pty(term_id, cwd, mode, cols, rows, restart=restart)
         except Exception as exc:
-            await ws.send_json({"type": "output", "data": f"\r\n\x1b[31m[PTY Hatası] {exc}\x1b[0m\r\n"})
+            await ws.send_json({"type": "output", "data": f"\r\n\x1b[31m[PTY Error] {exc}\x1b[0m\r\n"})
             await ws.close()
             return
 

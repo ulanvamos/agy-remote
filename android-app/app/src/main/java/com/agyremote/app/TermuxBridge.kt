@@ -92,7 +92,7 @@ object TermuxBridge {
             putExtra(EXTRA_WORKDIR, TERMUX_HOME)
             putExtra(EXTRA_BACKGROUND, true)
         }
-        return dispatchTermuxIntent(context, intent, true, "otomatik kurulum")
+        return dispatchTermuxIntent(context, intent, true, "auto-setup")
     }
 
     private fun dispatchTermuxIntent(
@@ -112,7 +112,7 @@ object TermuxBridge {
             if (!silent) {
                 Toast.makeText(
                     context,
-                    "Termux arka plan izni gerekli (Termux RUN_COMMAND iznini ve allow-external-apps = true ayarını kontrol et)",
+                    "Termux background permission required (check RUN_COMMAND and allow-external-apps = true)",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -121,7 +121,7 @@ object TermuxBridge {
             if (!silent) {
                 Toast.makeText(
                     context,
-                    "Termux arka plan servisi başlatılamadı ($label). Termux kurulu mu?",
+                    "Could not start Termux background service ($label). Is Termux installed?",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -135,7 +135,7 @@ object TermuxBridge {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launch)
         } else {
-            Toast.makeText(context, "Termux uygulaması yüklü değil", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Termux is not installed", Toast.LENGTH_SHORT).show()
         }
     }
 }

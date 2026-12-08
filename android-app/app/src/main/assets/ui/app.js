@@ -9,7 +9,7 @@
     termFontSize: 13,
     auxTab: "terminal",
     auxOpen: false,
-    auxWidth: 420,
+    auxWidth: 410,
     keepAwake: false,
   };
 
@@ -23,20 +23,22 @@
   const EFFORT_LABELS = { "": "", low: "Low", medium: "Medium", high: "High" };
 
   const SLASH_COMMANDS = [
-    { cmd: "/plan ", desc: "Önce adım adım plan hazırla" },
-    { cmd: "/compact", desc: "Bağlamı özetleyip sadeleştir" },
-    { cmd: "/help", desc: "CLI yardım komutları" },
-    { cmd: "/model ", desc: "Model bilgisini göster / değiştir" },
-    { cmd: "/clear", desc: "Mevcut sohbeti temizle" },
-    { cmd: "/review ", desc: "Kod değişikliklerini incele" },
-    { cmd: "/test ", desc: "Proje testlerini çalıştır" },
+    { cmd: "/plan ", desc: "Create a step-by-step plan first" },
+    { cmd: "/compact", desc: "Summarize context to save tokens" },
+    { cmd: "/help", desc: "Show CLI help commands" },
+    { cmd: "/model ", desc: "Inspect or switch model" },
+    { cmd: "/clear", desc: "Clear current conversation" },
+    { cmd: "/review ", desc: "Review recent code changes" },
+    { cmd: "/test ", desc: "Run project tests" },
   ];
 
   const COPY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
   const RETRY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`;
-  const CODE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
   const SHARE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`;
   const TERM_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+
+  const BOOTSTRAP_UNLOCK_CMD =
+    'mkdir -p ~/.termux ~/agy-remote/termux-bridge && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && bash ~/agy-remote/termux-bridge/install.sh && (command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ] || (curl -fsSL https://antigravity.google/cli/install.sh | bash)) && agy-bridge restart';
 
   const state = {
     settings: loadSettings(),
@@ -49,7 +51,7 @@
     sessions: [],
     automations: [],
     workspaceFilesCache: [],
-    attachments: [], // { path, name, previewUrl }
+    attachments: [],
     activeProjectId: null,
     activeSessionId: null,
     activeSession: null,
@@ -151,28 +153,25 @@
     el.toast.textContent = msg;
     el.toast.classList.add("is-visible");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toast.classList.remove("is-visible"), 2000);
+    toastTimer = setTimeout(() => el.toast.classList.remove("is-visible"), 1800);
   }
 
   function copyText(text) {
     haptic();
     if (nativeBridge()?.copyToClipboard) {
       nativeBridge().copyToClipboard(text);
-      showToast("Kopyalandı");
+      showToast("Copied");
       return;
     }
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(() => showToast("Kopyalandı")).catch(() => {});
+      navigator.clipboard.writeText(text).then(() => showToast("Copied")).catch(() => {});
     }
   }
 
   function shareText(title, text) {
     haptic();
-    if (nativeBridge()?.shareText) {
-      nativeBridge().shareText(title, text);
-    } else {
-      copyText(text);
-    }
+    if (nativeBridge()?.shareText) nativeBridge().shareText(title, text);
+    else copyText(text);
   }
 
   function apiBase() { return (state.settings.bridgeUrl || "http://127.0.0.1:8787").replace(/\/+$/, ""); }
@@ -197,8 +196,8 @@
     if (sDot) {
       sDot.className = "conn-dot " + (online ? "is-online" : "is-offline");
       sLbl.textContent = online
-        ? `Bağlı${state.bridgeVersion ? ` (v${state.bridgeVersion})` : ""}`
-        : "Bağlantı bekleniyor";
+        ? `Connected${state.bridgeVersion ? ` (v${state.bridgeVersion})` : ""}`
+        : "Disconnected";
       sSub.textContent = apiBase();
     }
     if (online) {
@@ -219,10 +218,10 @@
       const st = JSON.parse(nativeBridge().getTermuxPermissionStatus());
       if (!st.termuxInstalled) {
         banner.hidden = false;
-        banner.innerHTML = "<span>Termux yüklü değil</span>";
+        banner.innerHTML = "<span>Termux is not installed</span>";
       } else if (!st.runCommandGranted) {
         banner.hidden = false;
-        banner.innerHTML = `<span>Otomatik arka plan başlatma için Termux izni gerekli</span><button type="button" class="mini-apply-btn" id="btn-req-termux-perm">İzin Ver</button>`;
+        banner.innerHTML = `<span>Background permission required</span><button type="button" class="mini-apply-btn" id="btn-req-termux-perm">Allow</button>`;
         banner.querySelector("#btn-req-termux-perm").addEventListener("click", () => {
           nativeBridge().requestTermuxPermission();
         });
@@ -265,7 +264,6 @@
     return `${Math.floor(s / 60)}m ${s % 60}s`;
   }
 
-  // Called by MainActivity.kt as soon as silent background Termux boot finishes
   window.__onAndroidBridgeReady = () => {
     syncAll();
     if (el.wizardDialog.open) refreshWizardState();
@@ -279,11 +277,8 @@
   };
 
   // -------------------------------------------------------------------------
-  // Interactive 4-Step Termux Setup Wizard
+  // Clean 4-Step Setup Wizard (Zero raw logs)
   // -------------------------------------------------------------------------
-
-  const BOOTSTRAP_UNLOCK_CMD =
-    'mkdir -p ~/.termux ~/agy-remote/termux-bridge && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && bash ~/agy-remote/termux-bridge/install.sh && (command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ] || (curl -fsSL https://antigravity.google/cli/install.sh | bash)) && agy-bridge restart';
 
   let wizardDismissed = false;
   let wizardPollTimer = null;
@@ -315,44 +310,39 @@
       badge.textContent = done ? "✓" : String(num);
     };
 
-    // Step 1: Termux
     setStep("wiz-step-termux", "wiz-badge-termux", 1, termuxInstalled, !termuxInstalled);
     document.getElementById("wiz-desc-termux").textContent = termuxInstalled
-      ? "Termux kurulu ve hazır."
-      : "Termux bulunamadı. Resmi GitHub APK sürümünü indirip kur (Play Store sürümü eskidir).";
+      ? "Installed"
+      : "Download the official GitHub APK";
     document.getElementById("btn-wiz-download-termux").hidden = termuxInstalled;
 
-    // Step 2: Permission
     setStep("wiz-step-perm", "wiz-badge-perm", 2, termuxInstalled && permGranted, termuxInstalled && !permGranted);
     document.getElementById("wiz-desc-perm").textContent = permGranted
-      ? "Arka plan çalıştırma izni verildi."
-      : "Termux'u hiç açmadan arka planda çalıştırabilmek için izin ver.";
+      ? "Granted"
+      : "Allow silent background runs";
     document.getElementById("btn-wiz-req-perm").hidden = !termuxInstalled || permGranted;
 
-    // Step 3: Bridge
     const canInstallBridge = termuxInstalled && permGranted;
     setStep("wiz-step-bridge", "wiz-badge-bridge", 3, bridgeUp, canInstallBridge && !bridgeUp);
     document.getElementById("wiz-desc-bridge").textContent = bridgeUp
-      ? "agy-bridge arka planda aktif ve bağlı!"
-      : "Tek dokunuşla Python + agy-bridge arka planda otomatik kurulup başlatılır.";
+      ? "Running in background"
+      : "Installs and starts automatically";
     const btnAuto = document.getElementById("btn-wiz-auto-install");
     btnAuto.hidden = bridgeUp;
     btnAuto.disabled = !canInstallBridge;
     if (bridgeUp) document.getElementById("wiz-unlock-box").hidden = true;
 
-    // Step 4: agy CLI (clean human-friendly text, zero raw logs!)
     setStep("wiz-step-agy", "wiz-badge-agy", 4, bridgeUp && agyFound, bridgeUp && !agyFound);
     document.getElementById("wiz-desc-agy").textContent = !bridgeUp
-      ? "Servis bağlanınca kontrol edilir"
+      ? "Checked once service connects"
       : agyFound
-        ? "Kurulu ve hazır"
-        : "Tek dokunuşla otomatik kurulur";
+        ? "Installed and ready"
+        : "Install automatically with one tap";
     document.getElementById("btn-wiz-install-agy").hidden = !(bridgeUp && !agyFound);
     document.getElementById("btn-wiz-open-term").hidden = !bridgeUp;
 
-    const allReady = bridgeUp && agyFound;
     document.getElementById("btn-wiz-done").hidden = !bridgeUp;
-    if (allReady && el.wizardDialog.open) {
+    if (bridgeUp && agyFound && el.wizardDialog.open) {
       clearInterval(wizardPollTimer);
     }
   }
@@ -367,7 +357,7 @@
   // -------------------------------------------------------------------------
 
   async function syncAll() {
-    setConnUI(false, "Bağlanıyor…", false);
+    setConnUI(false, "Connecting", false);
     try {
       const health = await api("/api/health");
       state.connected = true;
@@ -391,12 +381,8 @@
       renderWorkspaceLabel();
       renderSidebar();
 
-      if (state.activeSessionId) {
-        await loadSession(state.activeSessionId);
-      } else {
-        state.activeSession = null;
-        renderChat();
-      }
+      if (state.activeSessionId) await loadSession(state.activeSessionId);
+      else { state.activeSession = null; renderChat(); }
 
       setConnUI(true);
       connectChatWs();
@@ -405,17 +391,14 @@
       preloadWorkspaceFiles();
     } catch (_) {
       state.connected = false;
-      // Silently try auto-starting Termux in background once on startup
       if (!state.autoBootAttempted && nativeBridge()?.startTermuxBridge && apiBase().includes("127.0.0.1")) {
         state.autoBootAttempted = true;
-        setConnUI(false, "Termux arka planda başlatılıyor…", false);
+        setConnUI(false, "Starting service...", false);
         setTimeout(() => {
-          if (!state.connected && !wizardDismissed && nativeBridge()) {
-            openWizard();
-          }
+          if (!state.connected && !wizardDismissed && nativeBridge()) openWizard();
         }, 3200);
       } else {
-        setConnUI(false, "Termux Başlat", true);
+        setConnUI(false, "Offline · Tap to start", true);
         if (!wizardDismissed && nativeBridge() && apiBase().includes("127.0.0.1")) {
           try {
             const st = JSON.parse(nativeBridge().getTermuxPermissionStatus());
@@ -434,13 +417,11 @@
     const ws = new WebSocket(`${wsBase()}/ws/chat${q}`);
     state.chatWs = ws;
     ws.onopen = () => { state.connected = true; setConnUI(true); };
-    ws.onmessage = (ev) => {
-      try { handleChatEvent(JSON.parse(ev.data)); } catch (_) {}
-    };
+    ws.onmessage = (ev) => { try { handleChatEvent(JSON.parse(ev.data)); } catch (_) {} };
     ws.onclose = () => {
       state.chatWs = null;
       state.connected = false;
-      setConnUI(false, "Yeniden bağlanıyor…", false);
+      setConnUI(false, "Reconnecting...", false);
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = setTimeout(() => { if (!state.connected) syncAll(); }, 3000);
     };
@@ -504,8 +485,8 @@
       refreshGitChanges();
       if (document.hidden && ev.message) {
         try {
-          const preview = (ev.message.text || "Yanıt hazır").replace(/[#`*_]/g, "").slice(0, 120);
-          nativeBridge()?.notifyTurnComplete?.(ev.title || "Antigravity", preview);
+          const preview = (ev.message.text || "Response ready").replace(/[#`*_]/g, "").slice(0, 120);
+          nativeBridge()?.notifyTurnComplete?.(ev.title || "AGY Remote", preview);
         } catch (_) {}
       }
     }
@@ -515,10 +496,7 @@
   // Model, Effort & Mode Picker
   // -------------------------------------------------------------------------
 
-  function prettifyModel(id) {
-    if (!id) return "Default Model";
-    return id.replace(/^models\//, "");
-  }
+  function prettifyModel(id) { return id ? id.replace(/^models\//, "") : "Default Model"; }
 
   function updateComposerControls() {
     el.composerModelLabel.textContent = prettifyModel(state.config.model);
@@ -542,15 +520,13 @@
       const res = await api("/api/models");
       state.models = Array.isArray(res.models) ? res.models : [];
       renderModelList();
-      if (showNotice) showToast(`${state.models.length} model yüklendi`);
-    } catch (_) {
-      renderModelList();
-    }
+      if (showNotice) showToast(`${state.models.length} models loaded`);
+    } catch (_) { renderModelList(); }
   }
 
   function renderModelList() {
     const items = [
-      { id: "", label: "Default (CLI Varsayılanı)", description: "agy ayarlarındaki aktif model" },
+      { id: "", label: "Default (CLI Default)", description: "Uses active CLI model" },
       ...state.models,
     ];
     el.modelList.innerHTML = "";
@@ -563,7 +539,7 @@
           <strong>${escapeHtml(m.label || m.id)}</strong>
           ${m.description ? `<small>${escapeHtml(m.description)}</small>` : ""}
         </span>
-        ${(state.config.model || "") === m.id ? '<span style="color:#60a5fa">✓</span>' : ""}
+        ${(state.config.model || "") === m.id ? '<span style="color:#0a84ff">✓</span>' : ""}
       `;
       btn.addEventListener("click", () => selectModel(m.id));
       el.modelList.appendChild(btn);
@@ -586,9 +562,7 @@
     haptic();
     state.config.effort = effort;
     updateComposerControls();
-    try {
-      await api("/api/config", { method: "POST", body: JSON.stringify({ effort }) });
-    } catch (_) {}
+    try { await api("/api/config", { method: "POST", body: JSON.stringify({ effort }) }); } catch (_) {}
   }
 
   async function selectMode(mode) {
@@ -600,7 +574,7 @@
     el.modePopover.hidden = true;
     try {
       await api("/api/config", { method: "POST", body: JSON.stringify({ mode, skipPermissions: skip }) });
-      showToast(`Mod: ${MODE_LABELS[mode] || mode}`);
+      showToast(`Mode: ${MODE_LABELS[mode] || mode}`);
     } catch (_) {}
   }
 
@@ -624,10 +598,12 @@
     const frag = document.createDocumentFragment();
     const addSection = (label, list, limit = null) => {
       if (list.length === 0) return;
-      const head = document.createElement("div");
-      head.className = "conv-section-label";
-      head.textContent = label;
-      frag.appendChild(head);
+      if (unread.length > 0) {
+        const head = document.createElement("div");
+        head.className = "conv-section-label";
+        head.textContent = label;
+        frag.appendChild(head);
+      }
 
       const visible = limit && !state.showAllSessions ? list.slice(0, limit) : list;
       for (const s of visible) {
@@ -655,14 +631,14 @@
         const more = document.createElement("button");
         more.type = "button";
         more.className = "show-more-btn";
-        more.textContent = `Show ${list.length - limit} More`;
+        more.textContent = `Show ${list.length - limit} more`;
         more.addEventListener("click", () => { state.showAllSessions = true; renderSidebar(); });
         frag.appendChild(more);
       }
     };
 
-    addSection("Unread", unread);
-    addSection("Idle", idle, 8);
+    addSection("Active", unread);
+    addSection("Recent", idle, 10);
     el.convList.innerHTML = "";
     el.convList.appendChild(frag);
   }
@@ -678,20 +654,18 @@
         sum.unread = false;
         api(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
       }
-      el.topbarTitle.textContent = sess.title || "New Conversation";
+      el.topbarTitle.textContent = sess.title || "New Chat";
       renderWorkspaceLabel();
       renderSidebar();
       renderChat();
       updateSendButton();
       refreshGitChanges();
       preloadWorkspaceFiles();
-    } catch (_) {
-      showToast("Sohbet yüklenemedi");
-    }
+    } catch (_) { showToast("Failed to load chat"); }
   }
 
   // -------------------------------------------------------------------------
-  // Rich Markdown Renderer (Tables, Blockquotes, Checklists, Headings, Code)
+  // Markdown Renderer
   // -------------------------------------------------------------------------
 
   function renderInline(text) {
@@ -699,7 +673,7 @@
     out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#60a5fa">$1</a>');
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#0a84ff">$1</a>');
     return out;
   }
 
@@ -720,8 +694,8 @@
             <div class="code-block-head">
               <span>${escapeHtml(lang || "code")}</span>
               <div class="code-head-actions">
-                ${isShell ? `<button type="button" class="code-action-btn" data-run-code="${encoded}" title="Terminalde çalıştır">${TERM_SVG}</button>` : ""}
-                <button type="button" class="code-action-btn" data-copy-code="${encoded}" title="Kopyala">${COPY_SVG}</button>
+                ${isShell ? `<button type="button" class="code-action-btn" data-run-code="${encoded}" title="Run in Terminal">${TERM_SVG}</button>` : ""}
+                <button type="button" class="code-action-btn" data-copy-code="${encoded}" title="Copy">${COPY_SVG}</button>
               </div>
             </div>
             <pre><code>${escapeHtml(code)}</code></pre>
@@ -739,7 +713,6 @@
           const t = lines[i].trim();
           if (!t) { closeLists(); i++; continue; }
 
-          // Markdown table detection
           if (t.startsWith("|") && t.endsWith("|") && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
             closeLists();
             const headers = t.slice(1, -1).split("|").map((c) => c.trim());
@@ -750,9 +723,7 @@
               i++;
             }
             html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead><tbody>`;
-            for (const r of rows) {
-              html += `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`;
-            }
+            for (const r of rows) html += `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`;
             html += `</tbody></table></div>`;
             continue;
           }
@@ -774,11 +745,8 @@
           const ul = t.match(/^[-*•]\s+(.*)$/);
           const ol = t.match(/^\d+\.\s+(.*)$/);
 
-          if (h) {
-            closeLists();
-            const lvl = h[1].length;
-            html += `<h${lvl}>${renderInline(h[2])}</h${lvl}>`;
-          } else if (chk) {
+          if (h) { closeLists(); html += `<h${h[1].length}>${renderInline(h[2])}</h${h[1].length}>`; }
+          else if (chk) {
             if (inOl) { html += "</ol>"; inOl = false; }
             if (!inUl) { html += "<ul>"; inUl = true; }
             const done = chk[1].toLowerCase() === "x";
@@ -804,14 +772,11 @@
   }
 
   // -------------------------------------------------------------------------
-  // Chat Render & Minimap Dots
+  // Chat Render
   // -------------------------------------------------------------------------
 
   function renderMinimap(msgs) {
-    if (!msgs || msgs.length < 2) {
-      el.minimap.innerHTML = "";
-      return;
-    }
+    if (!msgs || msgs.length < 2) { el.minimap.innerHTML = ""; return; }
     el.minimap.innerHTML = "";
     const userMsgs = msgs.filter((m) => m.role === "user");
     userMsgs.forEach((m, idx) => {
@@ -820,8 +785,7 @@
       dot.className = "minimap-dot" + (idx === userMsgs.length - 1 ? " is-active" : "");
       dot.title = (m.text || "").slice(0, 40);
       dot.addEventListener("click", () => {
-        const target = el.chatMessages.querySelector(`[data-msg-id="${m.id}"]`);
-        target?.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.chatMessages.querySelector(`[data-msg-id="${m.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
       });
       el.minimap.appendChild(dot);
     });
@@ -836,8 +800,8 @@
     if (!sess || (msgs.length === 0 && !stream)) {
       el.chatMessages.innerHTML = `
         <div class="empty-state">
-          <h2>Ne yapalım?</h2>
-          <p>Bir mesaj yaz veya sağ üstten terminali aç.</p>
+          <h2>What would you like to build?</h2>
+          <p>Type a prompt below or open the terminal in the top right.</p>
         </div>
       `;
       return;
@@ -879,11 +843,10 @@
       return row;
     }
 
-    // Minimal Pure-Black Assistant Reply (NO "Antigravity" header/logo!)
     row.classList.add("msg-assistant");
     const hasTrace = Boolean((m.thoughts && m.thoughts.trim()) || (m.toolCalls && m.toolCalls.length));
     const thoughtLabel = isStreaming
-      ? `Working for ${formatDuration(m.workedMs)}…`
+      ? `Working for ${formatDuration(m.workedMs)}...`
       : `Worked for ${formatDuration(m.workedMs)}`;
 
     const diffBarHtml = m.diffSummary && m.diffSummary.filesChanged > 0
@@ -903,17 +866,17 @@
         ${renderTraceHtml(m.toolCalls, m.thoughts)}
       </div>
       <div class="agent-body" data-role="body">
-        ${m.text ? renderMarkdown(m.text) : (isStreaming ? '<p style="color:#636366">…</p>' : "")}
+        ${m.text ? renderMarkdown(m.text) : (isStreaming ? '<p style="color:#636366">...</p>' : "")}
       </div>
       ${diffBarHtml}
       ${
         isStreaming
           ? ""
           : `<div class="msg-footer">
-               <button type="button" class="msg-footer-btn" data-action="copy" title="Kopyala">${COPY_SVG}</button>
-               <button type="button" class="msg-footer-btn" data-action="raw" title="Ham metin">A|</button>
-               <button type="button" class="msg-footer-btn" data-action="share" title="Paylaş">${SHARE_SVG}</button>
-               ${isLast ? `<button type="button" class="msg-footer-btn" data-action="retry" title="Tekrar dene">${RETRY_SVG}</button>` : ""}
+               <button type="button" class="msg-footer-btn" data-action="copy" title="Copy">${COPY_SVG}</button>
+               <button type="button" class="msg-footer-btn" data-action="raw" title="Raw text">A|</button>
+               <button type="button" class="msg-footer-btn" data-action="share" title="Share">${SHARE_SVG}</button>
+               ${isLast ? `<button type="button" class="msg-footer-btn" data-action="retry" title="Retry">${RETRY_SVG}</button>` : ""}
              </div>`
       }
     `;
@@ -930,15 +893,13 @@
         const cmd = decodeURIComponent(b.dataset.runCode).trim();
         openAuxPane("terminal");
         setTimeout(() => sendTerminalKey(cmd + "\r"), 350);
-        showToast("Terminalde çalıştırıldı");
+        showToast("Sent to Terminal");
       });
     });
 
-    const revBtn = row.querySelector("[data-open-review]");
-    if (revBtn) revBtn.addEventListener("click", () => openAuxPane("changes"));
-
+    row.querySelector("[data-open-review]")?.addEventListener("click", () => openAuxPane("changes"));
     row.querySelector('[data-action="copy"]')?.addEventListener("click", () => copyText(m.text || ""));
-    row.querySelector('[data-action="share"]')?.addEventListener("click", () => shareText(state.activeSession?.title || "Antigravity", m.text || ""));
+    row.querySelector('[data-action="share"]')?.addEventListener("click", () => shareText(state.activeSession?.title || "AGY Remote", m.text || ""));
     row.querySelector('[data-action="retry"]')?.addEventListener("click", () => {
       const msgs = state.activeSession?.messages || [];
       for (let i = msgs.length - 1; i >= 0; i--) {
@@ -969,7 +930,7 @@
   function renderTraceHtml(toolCalls, thoughts) {
     let html = "";
     if (Array.isArray(toolCalls)) {
-      for (const tc of toolCalls) html += `<div class="trace-tool">⚡ ${escapeHtml(tc.name || "tool")}</div>`;
+      for (const tc of toolCalls) html += `<div class="trace-tool">${escapeHtml(tc.name || "tool")}</div>`;
     }
     if (thoughts) html += `<div class="trace-thought">${escapeHtml(thoughts)}</div>`;
     return html;
@@ -979,7 +940,7 @@
     const st = state.streaming[sid];
     if (!st) return;
     const node = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"] [data-role="worked"] span`);
-    if (node) node.textContent = `Thinking for ${formatDuration(Date.now() - st.startedAt)}…`;
+    if (node) node.textContent = `Working for ${formatDuration(Date.now() - st.startedAt)}...`;
   }
 
   function updateStreamingBodyUI(sid) {
@@ -1000,7 +961,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Attachments, Slash & @File Autocomplete
+  // Attachments & Autocomplete
   // -------------------------------------------------------------------------
 
   function renderAttachments() {
@@ -1015,9 +976,9 @@
       const chip = document.createElement("div");
       chip.className = "attach-chip";
       chip.innerHTML = `
-        ${att.previewUrl ? `<img src="${att.previewUrl}" alt="">` : "<span>📎</span>"}
+        ${att.previewUrl ? `<img src="${att.previewUrl}" alt="">` : ""}
         <span class="mono">${escapeHtml(att.name)}</span>
-        <button type="button" aria-label="Kaldır">×</button>
+        <button type="button" aria-label="Remove">×</button>
       `;
       chip.querySelector("button").addEventListener("click", () => {
         state.attachments.splice(idx, 1);
@@ -1030,8 +991,8 @@
 
   async function handleFileUpload(file) {
     if (!file) return;
-    if (!state.connected) { showToast("Önce köprüye bağlan"); return; }
-    showToast("Yükleniyor…");
+    if (!state.connected) { showToast("Not connected"); return; }
+    showToast("Uploading...");
     const reader = new FileReader();
     reader.onload = async () => {
       try {
@@ -1047,10 +1008,8 @@
         });
         renderAttachments();
         updateSendButton();
-        showToast(`Eklendi: ${file.name}`);
-      } catch (e) {
-        showToast("Yükleme başarısız");
-      }
+        showToast(`Attached: ${file.name}`);
+      } catch (_) { showToast("Upload failed"); }
     };
     reader.readAsDataURL(file);
   }
@@ -1067,12 +1026,11 @@
 
   function updateAutocomplete() {
     const val = el.promptInput.value;
-    // Slash autocomplete at start
     if (val.startsWith("/") && !val.includes(" ")) {
       const q = val.toLowerCase();
       const matches = SLASH_COMMANDS.filter((c) => c.cmd.toLowerCase().startsWith(q));
       if (matches.length > 0) {
-        el.autoPopover.innerHTML = `<div class="popover-head">Slash Komutları</div>`;
+        el.autoPopover.innerHTML = `<div class="popover-head">Commands</div>`;
         for (const m of matches) {
           const b = document.createElement("button");
           b.type = "button"; b.className = "popover-item";
@@ -1090,13 +1048,12 @@
       }
     }
 
-    // @file autocomplete
     const atMatch = val.match(/(?:^|\s)@([^\s]*)$/);
     if (atMatch && state.workspaceFilesCache.length > 0) {
       const q = atMatch[1].toLowerCase();
       const matches = state.workspaceFilesCache.filter((f) => f.name.toLowerCase().includes(q)).slice(0, 8);
       if (matches.length > 0) {
-        el.autoPopover.innerHTML = `<div class="popover-head">Çalışma Alanı Dosyaları</div>`;
+        el.autoPopover.innerHTML = `<div class="popover-head">Workspace Files</div>`;
         for (const f of matches) {
           const b = document.createElement("button");
           b.type = "button"; b.className = "popover-item";
@@ -1125,14 +1082,14 @@
     haptic();
     const pid = state.activeProjectId || state.projects[0]?.id || "";
     try {
-      const sess = await api("/api/sessions", { method: "POST", body: JSON.stringify({ projectId: pid, title: "New Conversation" }) });
+      const sess = await api("/api/sessions", { method: "POST", body: JSON.stringify({ projectId: pid, title: "New Chat" }) });
       state.sessions.unshift({
         id: sess.id, projectId: sess.projectId, title: sess.title, status: "idle", unread: false, updatedAt: sess.updatedAt, messageCount: 0,
       });
       await loadSession(sess.id);
       closeMobileDrawers();
       el.promptInput.focus();
-    } catch (_) { showToast("Termux köprüsü bağlı değil"); }
+    } catch (_) { showToast("Service not connected"); }
   }
 
   function isCurrentRunning() { return Boolean(state.activeSessionId && state.streaming[state.activeSessionId]); }
@@ -1150,13 +1107,13 @@
     if (isCurrentRunning()) {
       haptic();
       await api(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/cancel`, { method: "POST" }).catch(() => {});
-      showToast("Durduruldu");
+      showToast("Stopped");
       return;
     }
 
     let prompt = el.promptInput.value.trim();
     if (state.attachments.length > 0) {
-      const refs = state.attachments.map((a) => `Ek dosya: ${a.path}`).join("\n");
+      const refs = state.attachments.map((a) => `Attached file: ${a.path}`).join("\n");
       prompt = prompt ? `${prompt}\n\n${refs}` : refs;
     }
     if (!prompt) return;
@@ -1168,7 +1125,7 @@
       return;
     }
 
-    if (!state.connected) { showToast("Termux arka planda başlatılıyor…"); triggerStartBridge(); return; }
+    if (!state.connected) { showToast("Starting background service..."); triggerStartBridge(); return; }
     haptic();
     if (!state.activeSessionId) await createNewChat();
     if (!state.activeSessionId) return;
@@ -1184,7 +1141,7 @@
         method: "POST",
         body: JSON.stringify({ prompt }),
       });
-    } catch (_) { showToast("Gönderilemedi"); }
+    } catch (_) { showToast("Failed to send"); }
   }
 
   async function clearCurrentChat() {
@@ -1194,35 +1151,32 @@
       body: JSON.stringify({ clearMessages: true }),
     }).catch(() => {});
     if (state.activeSession) { state.activeSession.messages = []; renderChat(); }
-    showToast("Sohbet temizlendi");
+    showToast("Cleared");
   }
 
   function exportCurrentChat() {
     if (!state.activeSession) return;
-    const title = state.activeSession.title || "Antigravity Sohbet";
+    const title = state.activeSession.title || "AGY Remote Chat";
     const lines = [`# ${title}\n`];
     for (const m of state.activeSession.messages || []) {
-      lines.push(m.role === "user" ? `## Kullanıcı\n${m.text}\n` : `## Asistan\n${m.text}\n`);
+      lines.push(m.role === "user" ? `## User\n${m.text}\n` : `## Assistant\n${m.text}\n`);
     }
     shareText(title, lines.join("\n"));
   }
 
   function autoSizePrompt() {
     el.promptInput.style.height = "auto";
-    el.promptInput.style.height = Math.min(el.promptInput.scrollHeight, 165) + "px";
+    el.promptInput.style.height = Math.min(el.promptInput.scrollHeight, 150) + "px";
     updateSendButton();
   }
 
   // -------------------------------------------------------------------------
-  // Right Auxiliary Pane + Touch Resizer
+  // Right Auxiliary Pane + Resizer
   // -------------------------------------------------------------------------
 
   function applyAuxWidth() {
-    if (window.innerWidth > 1020) {
-      el.auxPane.style.width = `${state.settings.auxWidth || 420}px`;
-    } else {
-      el.auxPane.style.width = "";
-    }
+    if (window.innerWidth > 1020) el.auxPane.style.width = `${state.settings.auxWidth || 410}px`;
+    else el.auxPane.style.width = "";
   }
 
   function openAuxPane(tabName = null) {
@@ -1256,7 +1210,6 @@
     } else if (tab === "plugins") refreshPlugins();
   }
 
-  // Touch & Pointer Split-Pane Resizer
   (() => {
     let dragging = false;
     el.auxResizer.addEventListener("pointerdown", (e) => {
@@ -1291,7 +1244,7 @@
       cursorBlink: true,
       fontSize: state.settings.termFontSize || 13,
       fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
-      theme: { background: "#08080a", foreground: "#ededf2", cursor: "#3b82f6" },
+      theme: { background: "#000000", foreground: "#f5f5f7", cursor: "#0a84ff" },
       scrollback: 3000,
     });
     if (FitCtor) { state.fitAddon = new FitCtor(); state.term.loadAddon(state.fitAddon); }
@@ -1335,7 +1288,7 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "output" && msg.data) state.term.write(msg.data);
-        else if (msg.type === "exit") state.term.write(`\r\n\x1b[90m[Oturum kapandı (${msg.code}) — ↻ ile yeniden başlat]\x1b[0m\r\n`);
+        else if (msg.type === "exit") state.term.write(`\r\n\x1b[90m[Session exited (${msg.code}) — tap ↻ to restart]\x1b[0m\r\n`);
       } catch (_) {}
     };
   }
@@ -1351,7 +1304,7 @@
     state.term?.focus?.();
   }
 
-  // Git Changes, Diff, Commit & Push
+  // Git Changes & Diff
   async function refreshGitChanges() {
     if (!state.connected) return;
     const pid = state.activeProjectId || "";
@@ -1369,25 +1322,24 @@
       }
 
       if (!res.isRepo) {
-        el.changesSummary.textContent = "Bu klasör bir Git reposu değil";
+        el.changesSummary.textContent = "Not a Git repository";
         el.gitCommitBar.hidden = true;
-        el.changesList.innerHTML = '<div style="color:#71717a;padding:12px;font-size:13px">Git deposu bulunamadı.</div>';
+        el.changesList.innerHTML = '<div style="color:#71717a;padding:12px 2px;font-size:13px">No Git repository detected.</div>';
         el.diffViewer.hidden = true;
         return;
       }
 
-      el.changesSummary.innerHTML = `⎇ <strong>${escapeHtml(res.branch || "HEAD")}</strong> · ${count} dosya · <span class="diff-add">+${res.insertions}</span> <span class="diff-del">-${res.deletions}</span>`;
+      el.changesSummary.innerHTML = `${escapeHtml(res.branch || "HEAD")} · ${count} file${count === 1 ? "" : "s"} · <span class="diff-add">+${res.insertions}</span> <span class="diff-del">-${res.deletions}</span>`;
       el.gitCommitBar.hidden = count === 0;
       el.changesList.innerHTML = "";
       if (count === 0) {
-        el.changesList.innerHTML = '<div style="color:#71717a;padding:12px;font-size:13px">Temiz çalışma alanı — değişiklik yok.</div>';
+        el.changesList.innerHTML = '<div style="color:#71717a;padding:12px 2px;font-size:13px">Working tree clean.</div>';
         el.diffViewer.hidden = true;
         return;
       }
       for (const f of res.files) {
         const row = document.createElement("button");
-        row.type = "button";
-        row.className = "file-row";
+        row.type = "button"; row.className = "file-row";
         row.innerHTML = `
           <span class="git-status-pill">${escapeHtml(f.status)}</span>
           <span class="file-row-name mono">${escapeHtml(f.path)}</span>
@@ -1402,10 +1354,10 @@
   async function loadFileDiff(filePath) {
     const pid = state.activeProjectId || "";
     el.diffViewer.hidden = false;
-    el.diffViewer.textContent = "Diff yükleniyor…";
+    el.diffViewer.textContent = "Loading diff...";
     try {
       const res = await api(`/api/git/diff?projectId=${encodeURIComponent(pid)}&file=${encodeURIComponent(filePath)}`);
-      const lines = (res.diff || "(Diff boş)").split("\n");
+      const lines = (res.diff || "(No diff)").split("\n");
       el.diffViewer.innerHTML = lines.map((l) => {
         const esc = escapeHtml(l);
         if (l.startsWith("+") && !l.startsWith("+++")) return `<span class="diff-line-add">${esc}</span>`;
@@ -1420,7 +1372,7 @@
   async function loadWorkspaceFiles(dirPath) {
     state.currentFilesPath = dirPath;
     el.filesPathLabel.textContent = dirPath;
-    el.filesList.innerHTML = '<div style="color:#71717a;padding:10px">Yükleniyor…</div>';
+    el.filesList.innerHTML = '<div style="color:#71717a;padding:10px 2px">Loading...</div>';
     try {
       const res = await api(`/api/fs/list?path=${encodeURIComponent(dirPath)}&includeFiles=1`);
       state.currentFilesPath = res.path;
@@ -1429,25 +1381,25 @@
       for (const d of res.dirs || []) {
         const row = document.createElement("button");
         row.type = "button"; row.className = "file-row";
-        row.innerHTML = `<span class="file-row-name">📁 ${escapeHtml(d.name)}</span>`;
+        row.innerHTML = `<span class="file-row-name">${escapeHtml(d.name)}/</span>`;
         row.addEventListener("click", () => loadWorkspaceFiles(d.path));
         el.filesList.appendChild(row);
       }
       for (const f of res.files || []) {
         const row = document.createElement("button");
         row.type = "button"; row.className = "file-row";
-        row.innerHTML = `<span class="file-row-name mono">📄 ${escapeHtml(f.name)}</span>`;
+        row.innerHTML = `<span class="file-row-name mono">${escapeHtml(f.name)}</span>`;
         row.addEventListener("click", () => previewWorkspaceFile(f.path));
         el.filesList.appendChild(row);
       }
-    } catch (e) { el.filesList.innerHTML = `<div style="color:#f87171;padding:10px">${escapeHtml(e.message)}</div>`; }
+    } catch (e) { el.filesList.innerHTML = `<div style="color:#ff453a;padding:10px 2px">${escapeHtml(e.message)}</div>`; }
   }
 
   async function previewWorkspaceFile(filePath) {
     state.previewFilePath = filePath;
     el.filePreviewBox.hidden = false;
     el.filePreviewName.textContent = filePath.split("/").pop();
-    el.filePreviewCode.textContent = "Yükleniyor…";
+    el.filePreviewCode.textContent = "Loading...";
     try {
       const res = await api(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
       el.filePreviewCode.textContent = res.content || "";
@@ -1455,18 +1407,17 @@
   }
 
   async function refreshPlugins() {
-    el.pluginsContent.innerHTML = '<div style="color:#71717a;padding:12px">Termux agy eklentileri okunuyor…</div>';
+    el.pluginsContent.innerHTML = '<div style="color:#71717a;padding:10px 2px">Loading...</div>';
     try {
       const res = await api("/api/plugins");
       el.pluginsContent.innerHTML = `
-        <div class="plugins-block"><h3>MCP Servers (agy mcp list)</h3><pre>${escapeHtml(res.mcp || "(Kayıtlı MCP yok)")}</pre></div>
-        <div class="plugins-block"><h3>Plugins (agy plugin list)</h3><pre>${escapeHtml(res.plugins || "(Yüklü eklenti yok)")}</pre></div>
-        <div class="plugins-block"><h3>Agents (agy agents)</h3><pre>${escapeHtml(res.agents || "(Özel ajan yok)")}</pre></div>
+        <div class="plugins-block"><h3>MCP Servers</h3><pre>${escapeHtml(res.mcp || "(None)")}</pre></div>
+        <div class="plugins-block"><h3>Plugins</h3><pre>${escapeHtml(res.plugins || "(None)")}</pre></div>
+        <div class="plugins-block"><h3>Agents</h3><pre>${escapeHtml(res.agents || "(None)")}</pre></div>
       `;
-    } catch (e) { el.pluginsContent.innerHTML = `<div style="color:#f87171;padding:12px">${escapeHtml(e.message)}</div>`; }
+    } catch (e) { el.pluginsContent.innerHTML = `<div style="color:#ff453a;padding:10px 2px">${escapeHtml(e.message)}</div>`; }
   }
 
-  // Automations Modal (Run & Delete)
   function openAutomationsDialog() {
     const list = document.getElementById("automations-list");
     list.innerHTML = "";
@@ -1478,8 +1429,8 @@
           <div class="auto-item-title">${escapeHtml(a.title)}</div>
           <div class="auto-item-prompt">${escapeHtml(a.prompt)}</div>
         </div>
-        <button type="button" class="primary-btn" data-run style="padding:6px 11px;font-size:12px">Çalıştır</button>
-        <button type="button" class="icon-btn icon-btn-sm" data-del title="Sil" style="color:#f87171">×</button>
+        <button type="button" class="primary-btn" data-run style="padding:5px 10px;font-size:12px">Run</button>
+        <button type="button" class="flat-icon-btn" data-del title="Delete" style="color:#ff453a">×</button>
       `;
       row.querySelector("[data-run]").addEventListener("click", () => {
         el.automationsDialog.close();
@@ -1497,7 +1448,6 @@
     el.automationsDialog.showModal();
   }
 
-  // Workspaces Modal (Switch, Browse & Delete)
   function openProjectDialog() {
     const saved = document.getElementById("saved-projects-list");
     saved.innerHTML = "";
@@ -1506,8 +1456,8 @@
       row.className = "file-row";
       row.innerHTML = `
         <span class="file-row-name"><strong>${escapeHtml(p.name)}</strong><br><small class="mono" style="color:#71717a">${escapeHtml(p.path)}</small></span>
-        ${p.id === state.activeProjectId ? '<span style="color:#60a5fa;font-weight:700">✓</span>' : ""}
-        ${state.projects.length > 1 ? '<button type="button" class="icon-btn icon-btn-sm" data-del-proj style="color:#f87171">×</button>' : ""}
+        ${p.id === state.activeProjectId ? '<span style="color:#0a84ff;font-weight:700">✓</span>' : ""}
+        ${state.projects.length > 1 ? '<button type="button" class="flat-icon-btn" data-del-proj style="color:#ff453a">×</button>' : ""}
       `;
       row.addEventListener("click", (e) => {
         if (e.target.closest("[data-del-proj]")) return;
@@ -1536,20 +1486,20 @@
 
   async function browseProjectDir(path) {
     const box = document.getElementById("dir-browser-list");
-    box.innerHTML = '<div style="color:#71717a;font-size:12.5px">Yükleniyor…</div>';
+    box.innerHTML = '<div style="color:#71717a;font-size:12.5px;padding:6px 0">Loading...</div>';
     try {
       const res = await api(`/api/fs/list?path=${encodeURIComponent(path)}`);
       document.getElementById("proj-path-input").value = res.path;
       box.innerHTML = "";
       if (res.parent) {
         const up = document.createElement("button");
-        up.type = "button"; up.className = "file-row"; up.textContent = "⬆ .. (Üst klasör)";
+        up.type = "button"; up.className = "file-row"; up.textContent = ".. (Up)";
         up.addEventListener("click", () => browseProjectDir(res.parent));
         box.appendChild(up);
       }
       for (const d of res.dirs || []) {
         const b = document.createElement("button");
-        b.type = "button"; b.className = "file-row"; b.textContent = `📁 ${d.name}`;
+        b.type = "button"; b.className = "file-row"; b.textContent = `${d.name}/`;
         b.addEventListener("click", () => browseProjectDir(d.path));
         box.appendChild(b);
       }
@@ -1589,22 +1539,22 @@
     haptic();
     if (nativeBridge()?.startVoiceInput) { nativeBridge().startVoiceInput(); return; }
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { showToast("Sesli giriş desteklenmiyor"); return; }
+    if (!SR) { showToast("Voice input unavailable"); return; }
     const r = new SR();
-    r.lang = "tr-TR";
+    r.lang = "en-US";
     r.onresult = (e) => window.__onAndroidVoiceResult(e.results?.[0]?.[0]?.transcript || "");
     r.start();
-    showToast("Dinleniyor…");
+    showToast("Listening...");
   }
 
   function triggerStartBridge() {
     haptic();
     if (nativeBridge()?.startTermuxBridge) {
       nativeBridge().startTermuxBridge();
-      showToast("Termux arka planda başlatılıyor…");
+      showToast("Starting background service...");
       setTimeout(syncAll, 1600);
     } else {
-      showToast("Termux içinde: agy-bridge start");
+      showToast("Run in Termux: agy-bridge start");
     }
   }
 
@@ -1616,9 +1566,7 @@
     const dist = el.chatMessages.scrollHeight - el.chatMessages.scrollTop - el.chatMessages.clientHeight;
     el.scrollBottomBtn.hidden = dist < 140;
   });
-  el.scrollBottomBtn.addEventListener("click", () => {
-    el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
-  });
+  el.scrollBottomBtn.addEventListener("click", () => { el.chatMessages.scrollTop = el.chatMessages.scrollHeight; });
 
   document.getElementById("btn-sidebar-open").addEventListener("click", () => {
     if (window.innerWidth > 840) { el.app.classList.toggle("sidebar-collapsed"); setTimeout(fitTerminal, 120); }
@@ -1710,7 +1658,6 @@
     });
   });
 
-  // Composer Popovers & File Input
   document.getElementById("btn-plus").addEventListener("click", (e) => {
     e.stopPropagation(); haptic();
     const wasHidden = el.plusPopover.hidden;
@@ -1773,28 +1720,26 @@
   el.btnSend.addEventListener("click", sendPrompt);
   document.getElementById("btn-mic").addEventListener("click", startVoice);
 
-  // Git Commit & Push
   document.getElementById("btn-git-commit").addEventListener("click", async () => {
     const msg = el.gitCommitMsg.value.trim();
-    if (!msg) { showToast("Commit mesajı yaz"); return; }
+    if (!msg) { showToast("Enter a commit message"); return; }
     haptic();
     try {
       await api("/api/git/commit", { method: "POST", body: JSON.stringify({ projectId: state.activeProjectId || "", message: msg }) });
       el.gitCommitMsg.value = "";
-      showToast("Commit başarılı!");
+      showToast("Committed");
       refreshGitChanges();
-    } catch (e) { showToast("Commit hatası"); }
+    } catch (_) { showToast("Commit failed"); }
   });
   document.getElementById("btn-git-push").addEventListener("click", async () => {
     haptic();
-    showToast("Push gönderiliyor…");
+    showToast("Pushing...");
     try {
       await api("/api/git/push", { method: "POST", body: JSON.stringify({ projectId: state.activeProjectId || "" }) });
-      showToast("Push tamamlandı!");
-    } catch (e) { showToast("Push başarısız"); }
+      showToast("Pushed");
+    } catch (_) { showToast("Push failed"); }
   });
 
-  // Terminal Controls
   document.querySelectorAll("[data-term-mode]").forEach((b) => {
     b.addEventListener("click", () => {
       haptic();
@@ -1816,7 +1761,6 @@
   });
   document.querySelectorAll(".tkey").forEach((b) => b.addEventListener("click", () => sendTerminalKey(b.dataset.seq)));
 
-  // Aux Panel Buttons
   document.getElementById("btn-refresh-changes").addEventListener("click", refreshGitChanges);
   document.getElementById("btn-refresh-plugins").addEventListener("click", refreshPlugins);
   document.getElementById("btn-files-up").addEventListener("click", () => {
@@ -1830,10 +1774,9 @@
     autoSizePrompt();
     if (window.innerWidth <= 1020) closeAuxPane();
     el.promptInput.focus();
-    showToast("Dosya prompta eklendi");
+    showToast("Attached to prompt");
   });
 
-  // Settings & Dialogs
   document.querySelectorAll("[data-close-dialog]").forEach((b) => {
     b.addEventListener("click", () => document.getElementById(b.dataset.closeDialog)?.close());
   });
@@ -1842,10 +1785,10 @@
     haptic();
     if (nativeBridge()?.autoInstallBridge) {
       nativeBridge().autoInstallBridge();
-      showToast("Termux arka planda kurulum/güncelleme başlattı (~10 sn)…");
+      showToast("Updating background service...");
       setTimeout(syncAll, 6000);
     } else {
-      showToast("Bu özellik Android APK içinde çalışır");
+      showToast("Available in Android app");
     }
   });
   document.getElementById("btn-open-wizard").addEventListener("click", () => {
@@ -1853,26 +1796,24 @@
     openWizard();
   });
 
-  // Setup Wizard Buttons
+  // Setup Wizard Actions
   document.getElementById("btn-wiz-download-termux").addEventListener("click", () => {
     haptic();
     if (nativeBridge()?.openTermuxDownloadPage) nativeBridge().openTermuxDownloadPage();
     else window.open("https://github.com/termux/termux-app/releases/latest", "_blank");
   });
-
   document.getElementById("btn-wiz-req-perm").addEventListener("click", () => {
     haptic();
     nativeBridge()?.requestTermuxPermission?.();
     setTimeout(refreshWizardState, 1200);
   });
-
   document.getElementById("btn-wiz-auto-install").addEventListener("click", () => {
     haptic();
     const btn = document.getElementById("btn-wiz-auto-install");
     const desc = document.getElementById("wiz-desc-bridge");
     btn.disabled = true;
-    btn.textContent = "Kuruluyor…";
-    desc.textContent = "Termux arka planda köprüyü kurup başlatıyor (~10 sn)…";
+    btn.textContent = "Installing...";
+    desc.textContent = "Setting up background service...";
 
     const dispatched = nativeBridge()?.autoInstallBridge ? nativeBridge().autoInstallBridge() : false;
     let tries = 0;
@@ -1884,78 +1825,72 @@
         if (h.ok) {
           clearInterval(wizardPollTimer);
           btn.disabled = false;
-          btn.textContent = "Otomatik Kur";
+          btn.textContent = "Install";
           await syncAll();
           await refreshWizardState();
-          showToast("Köprü başarıyla kuruldu ve bağlandı!");
+          showToast("Connected");
           return;
         }
       } catch (_) {}
       if (!dispatched || tries >= 10) {
         clearInterval(wizardPollTimer);
         btn.disabled = false;
-        btn.textContent = "Tekrar Dene";
-        desc.textContent = "Termux ilk kurulum kilidi açık olabilir — alttaki tek dokunuşla kilidi aç:";
+        btn.textContent = "Retry";
+        desc.textContent = "First-time Termux unlock required";
         document.getElementById("wiz-unlock-box").hidden = false;
       }
     }, 1500);
   });
-
   document.getElementById("btn-wiz-unlock-termux").addEventListener("click", () => {
     haptic();
     copyText(BOOTSTRAP_UNLOCK_CMD);
-    showToast("Komut kopyalandı — Termux açılıyor, yapıştırıp Enter'a bas!");
+    showToast("Copied — paste in Termux and press Enter");
     setTimeout(() => nativeBridge()?.openTermux?.(), 350);
   });
-
   document.getElementById("btn-wiz-install-agy").addEventListener("click", async () => {
     haptic();
     const btn = document.getElementById("btn-wiz-install-agy");
     const desc = document.getElementById("wiz-desc-agy");
     btn.disabled = true;
-    btn.textContent = "Kuruluyor…";
-    desc.textContent = "İndiriliyor ve kuruluyor, lütfen bekle…";
+    btn.textContent = "Installing...";
+    desc.textContent = "Downloading and installing...";
     try {
       const res = await api("/api/install-agy", { method: "POST" });
       await syncAll();
       await refreshWizardState();
-      if (res.agyFound) showToast("Antigravity CLI hazır!");
-      else desc.textContent = "Kurulum tamamlanamadı, tekrar dene.";
+      if (res.agyFound) showToast("CLI installed");
+      else desc.textContent = "Installation failed, please retry";
     } catch (_) {
-      desc.textContent = "Bağlantı hatası — önce servisi güncelleyip tekrar dene.";
-      showToast("Kurulamadı");
+      desc.textContent = "Update the service first, then retry";
+      showToast("Install failed");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Kur";
+      btn.textContent = "Install";
     }
   });
-
   document.getElementById("btn-wiz-open-term").addEventListener("click", () => {
     el.wizardDialog.close();
     state.settings.termMode = "agy";
     saveSettings();
     openAuxPane("terminal");
   });
-
   document.getElementById("btn-wiz-recheck").addEventListener("click", async () => {
     haptic();
     await syncAll();
     await refreshWizardState();
   });
-
   document.getElementById("btn-wiz-skip").addEventListener("click", () => {
     wizardDismissed = true;
     clearInterval(wizardPollTimer);
     el.wizardDialog.close();
   });
-
   document.getElementById("btn-wiz-done").addEventListener("click", () => {
     wizardDismissed = true;
     clearInterval(wizardPollTimer);
     el.wizardDialog.close();
   });
 
-  document.getElementById("btn-termux-stop").addEventListener("click", () => { nativeBridge()?.stopTermuxBridge?.(); showToast("Durduruldu"); });
+  document.getElementById("btn-termux-stop").addEventListener("click", () => { nativeBridge()?.stopTermuxBridge?.(); showToast("Stopped"); });
   document.getElementById("btn-termux-open").addEventListener("click", () => nativeBridge()?.openTermux?.());
 
   document.getElementById("settings-form").addEventListener("submit", async (e) => {
@@ -1974,7 +1909,7 @@
     el.settingsDialog.close();
     if (state.chatWs) { try { state.chatWs.close(); } catch (_) {} }
     await syncAll();
-    showToast("Ayarlar kaydedildi");
+    showToast("Saved");
   });
 
   document.getElementById("btn-browse-dir").addEventListener("click", () => {
@@ -1991,8 +1926,8 @@
       renderWorkspaceLabel();
       preloadWorkspaceFiles();
       el.projectDialog.close();
-      showToast(`Eklendi: ${proj.name}`);
-    } catch (_) { showToast("Klasör eklenemedi"); }
+      showToast(`Added: ${proj.name}`);
+    } catch (_) { showToast("Could not add folder"); }
   });
 
   document.getElementById("add-automation-form").addEventListener("submit", async (e) => {
@@ -2009,7 +1944,6 @@
     } catch (_) {}
   });
 
-  // Boot
   try { nativeBridge()?.keepScreenOn?.(Boolean(state.settings.keepAwake)); } catch (_) {}
   updateComposerControls();
   if (state.settings.auxOpen && window.innerWidth > 1020) {
