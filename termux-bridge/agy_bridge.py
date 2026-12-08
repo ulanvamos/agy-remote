@@ -490,10 +490,38 @@ def is_noise_line(line: str) -> bool:
     return bool(NOISE_LINE_RE.match(line.strip()))
 
 
+def _extract_nested_text(obj: Any, depth: int = 0) -> str:
+    """Recursively extracts assistant text from diverse CLI stream-json payloads."""
+    if depth > 6 or obj is None:
+        return ""
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, list):
+        return "".join(_extract_nested_text(item, depth + 1) for item in obj)
+    if isinstance(obj, dict):
+        # Skip echoed user messages or tool inputs
+        role = str(obj.get("role") or "").lower()
+        if role == "user":
+            return ""
+        btype = str(obj.get("type") or "").lower()
+        if btype in ("user", "input", "tool_use", "tool_call", "tool_result", "thinking", "thought", "reasoning", "system", "init"):
+            return ""
+        for key in ("text", "output_text", "response", "result", "markdown"):
+            val = obj.get(key)
+            if isinstance(val, str) and val:
+                return val
+        for key in ("delta", "content", "parts", "message", "item", "data", "payload", "candidates", "choices", "output"):
+            if key in obj:
+                found = _extract_nested_text(obj[key], depth + 1)
+                if found:
+                    return found
+    return ""
+
+
 def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     """
     Normalizes an NDJSON line emitted by `agy --output-format stream-json`
-    into a unified event dict: {kind, text, conversationId, toolName, toolArgs, raw}.
+    into a unified event dict: {kind, text, conversationId, toolName, toolArgs}.
     Falls back to plain text delta if the line is not JSON.
     """
     stripped = raw_line.strip()
@@ -509,20 +537,27 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         return {"kind": "delta", "text": raw_line}
 
+    data_dict = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    meta_dict = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
     conv_id = (
         obj.get("conversation_id")
         or obj.get("conversationId")
         or obj.get("session_id")
         or obj.get("sessionId")
-        or (obj.get("metadata") or {}).get("conversation_id")
+        or meta_dict.get("conversation_id")
+        or data_dict.get("conversation_id")
         or ""
     )
 
     ev_type = str(obj.get("type") or obj.get("event") or "").lower()
+    role = str(obj.get("role") or (obj.get("message") or {}).get("role") or "").lower()
+
+    if role == "user" or ev_type in ("user", "user_message", "init", "session", "start", "ping"):
+        return {"kind": "meta", "conversationId": conv_id} if conv_id else {"kind": "noop"}
 
     # Thinking / reasoning events
-    if ev_type in ("thought", "thinking", "reasoning", "thought_delta"):
-        text = obj.get("text") or obj.get("delta") or obj.get("content") or ""
+    if ev_type in ("thought", "thinking", "reasoning", "thought_delta", "thinking_delta"):
+        text = obj.get("text") or obj.get("delta") or obj.get("content") or obj.get("thinking") or ""
         return {"kind": "thought", "text": str(text), "conversationId": conv_id}
 
     # Tool calls
@@ -537,48 +572,24 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
         return {"kind": "tool_result", "toolName": str(name), "text": str(out)[:400], "conversationId": conv_id}
 
     # Errors
-    if ev_type == "error" or ("error" in obj and isinstance(obj["error"], (str, dict))):
+    if ev_type == "error" or ("error" in obj and isinstance(obj["error"], (str, dict)) and obj["error"]):
         err = obj.get("error")
         msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
         return {"kind": "error", "text": msg, "conversationId": conv_id}
 
     # Final result / summary message
-    if ev_type in ("result", "done", "complete", "final"):
-        text = obj.get("result") or obj.get("text") or obj.get("response") or obj.get("content") or ""
-        return {"kind": "result", "text": str(text) if isinstance(text, str) else "", "conversationId": conv_id}
+    if ev_type in ("result", "done", "complete", "final", "turn_complete", "response"):
+        text = _extract_nested_text(obj)
+        return {"kind": "result", "text": text, "conversationId": conv_id}
 
-    # Streaming text deltas (handles multiple CLI JSON formats)
+    # Streaming text deltas (including nested delta / content / parts / candidates / item / data)
     delta = obj.get("delta")
-    if isinstance(delta, str):
-        return {"kind": "delta", "text": delta, "conversationId": conv_id}
-    if isinstance(delta, dict):
-        if delta.get("type") == "thinking_delta" or "thinking" in delta:
-            return {"kind": "thought", "text": str(delta.get("thinking") or delta.get("text") or ""), "conversationId": conv_id}
-        if "text" in delta:
-            return {"kind": "delta", "text": str(delta["text"]), "conversationId": conv_id}
+    if isinstance(delta, dict) and (delta.get("type") == "thinking_delta" or "thinking" in delta):
+        return {"kind": "thought", "text": str(delta.get("thinking") or delta.get("text") or ""), "conversationId": conv_id}
 
-    # Handle content / message / parts blocks across CLI versions
-    content = obj.get("content")
-    if content is None and isinstance(obj.get("message"), dict):
-        content = obj["message"].get("content")
-    if content is None and isinstance(obj.get("parts"), list):
-        content = obj.get("parts")
-    if isinstance(content, str) and content:
-        return {"kind": "delta", "text": content, "conversationId": conv_id}
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, dict):
-                if block.get("text"):
-                    parts.append(str(block["text"]))
-            elif isinstance(block, str):
-                parts.append(block)
-        if parts:
-            return {"kind": "delta", "text": "".join(parts), "conversationId": conv_id}
-    if isinstance(obj.get("text"), str) and obj["text"]:
-        return {"kind": "delta", "text": obj["text"], "conversationId": conv_id}
-    if isinstance(obj.get("response"), str) and obj["response"]:
-        return {"kind": "delta", "text": obj["response"], "conversationId": conv_id}
+    extracted = _extract_nested_text(obj)
+    if extracted:
+        return {"kind": "delta", "text": extracted, "conversationId": conv_id}
 
     if conv_id:
         return {"kind": "meta", "conversationId": conv_id}
@@ -596,6 +607,7 @@ class BridgeServer:
         self.chat_clients: Set[WebSocketConn] = set()
         self.active_procs: Dict[str, asyncio.subprocess.Process] = {}
         self.pty_sessions: Dict[str, PtySession] = {}
+        self.stream_json_supported = True
         self.started_at = now_ms()
 
     def _check_auth(self, headers: Dict[str, str], query: Dict[str, List[str]]) -> bool:
@@ -692,10 +704,12 @@ class BridgeServer:
         async def _execute(cmd: List[str]) -> int:
             nonlocal final_result_text
             env = build_env()
+            print(f"[agy-bridge] exec: {cmd} (cwd={cwd})", flush=True)
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=cwd,
                 env=env,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -713,6 +727,7 @@ class BridgeServer:
 
             stderr_task = asyncio.create_task(_read_stderr())
             assert proc.stdout is not None
+            raw_seen = 0
             try:
                 while True:
                     raw = await proc.stdout.readline()
@@ -720,6 +735,9 @@ class BridgeServer:
                         break
                     line = raw.decode("utf-8", errors="replace")
                     ev = extract_stream_event(line)
+                    if ev.get("kind") == "noop" and line.strip() and not is_noise_line(line) and raw_seen < 5:
+                        raw_seen += 1
+                        print(f"[agy-bridge] unparsed stdout: {line.strip()[:300]}", flush=True)
                     if ev.get("conversationId"):
                         sess["conversationId"] = ev["conversationId"]
                     kind = ev.get("kind")
@@ -762,17 +780,24 @@ class BridgeServer:
                 await stderr_task
                 rc = await proc.wait()
                 self.active_procs.pop(session_id, None)
+            print(f"[agy-bridge] done rc={rc} text_len={len(''.join(text_parts))} final_len={len(final_result_text)} err_len={len(''.join(stderr_lines))}", flush=True)
             return rc
 
         try:
-            rc = await _execute(cmd_json)
-            err_blob = "".join(stderr_lines)
-            # Fallback to plain `agy -p` if stream-json or optional flags aren't supported
-            if not text_parts and not final_result_text and (rc != 0 or err_blob.strip()):
-                stderr_lines.clear()
+            if self.stream_json_supported:
+                rc = await _execute(cmd_json)
+            else:
                 rc = await _execute(base_args)
-                err_blob = "".join(stderr_lines)
-                if not text_parts and not final_result_text and rc != 0:
+            err_blob = "".join(stderr_lines)
+
+            # Unconditional fallback to plain `agy -p` whenever stream-json produced no text
+            if not text_parts and not final_result_text:
+                if self.stream_json_supported:
+                    self.stream_json_supported = False
+                    stderr_lines.clear()
+                    rc = await _execute(base_args)
+                    err_blob = "".join(stderr_lines)
+                if not text_parts and not final_result_text:
                     stderr_lines.clear()
                     minimal_cmd = [agy_bin, "-p", prompt]
                     if sess.get("conversationId"):
