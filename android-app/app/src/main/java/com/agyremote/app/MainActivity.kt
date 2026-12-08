@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bgDark = Color.parseColor("#0B0B0E")
+        val bgDark = Color.BLACK
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = bgDark
         window.navigationBarColor = bgDark
