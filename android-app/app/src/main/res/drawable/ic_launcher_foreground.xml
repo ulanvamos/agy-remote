@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Multi-color outer arc segments mimicking the Antigravity ring -->
+    <path
+        android:pathData="M54,24 A30,30 0 0,1 84,54"
+        android:strokeWidth="5"
+        android:strokeColor="#4285F4"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M84,54 A30,30 0 0,1 54,84"
+        android:strokeWidth="5"
+        android:strokeColor="#34A853"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,84 A30,30 0 0,1 24,54"
+        android:strokeWidth="5"
+        android:strokeColor="#FBBC05"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M24,54 A30,30 0 0,1 54,24"
+        android:strokeWidth="5"
+        android:strokeColor="#EA4335"
+        android:strokeLineCap="round" />
+    <!-- Geometric A emblem -->
+    <path
+        android:pathData="M43,69 L54,39 L65,69 M47.5,58.5 L60.5,58.5"
+        android:strokeWidth="4.6"
+        android:strokeColor="#F5F5F7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

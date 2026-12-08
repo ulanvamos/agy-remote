@@ -1,0 +1,6 @@
+/* Replaced with official @xterm/xterm CSS during CI APK build */
+.xterm {
+  height: 100%;
+  width: 100%;
+  padding: 4px;
+}

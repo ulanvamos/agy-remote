@@ -1,0 +1,1345 @@
+#!/usr/bin/env python3
+"""
+AGY Remote - Termux Background Bridge Server
+Zero-dependency pure Python 3 asyncio server (HTTP REST + RFC 6455 WebSocket + Linux PTY).
+Bridges Android Tablet App <-> Termux `agy` CLI (Chat stream-json + Interactive PTY TUI).
+"""
+
+import argparse
+import asyncio
+import base64
+import collections
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shlex
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+HAS_PTY = False
+try:
+    import fcntl
+    import pty
+    import termios
+
+    HAS_PTY = True
+except ImportError:
+    HAS_PTY = False
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+VERSION = "1.0.0"
+
+DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
+STATE_FILE = DATA_DIR / "state.json"
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def expand_path(raw: str) -> str:
+    if not raw:
+        return str(Path.home())
+    return str(Path(os.path.expanduser(raw)).resolve())
+
+
+def build_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    extra_bins = []
+    prefix = env.get("PREFIX", "/data/data/com.termux/files/usr")
+    for candidate in [
+        f"{prefix}/bin",
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / "bin"),
+        "/usr/local/bin",
+        "/usr/bin",
+    ]:
+        if os.path.isdir(candidate) and candidate not in env.get("PATH", ""):
+            extra_bins.append(candidate)
+    if extra_bins:
+        env["PATH"] = os.pathsep.join(extra_bins + [env.get("PATH", "")])
+    env.setdefault("TERM", "xterm-256color")
+    env.setdefault("COLORTERM", "truecolor")
+    env.setdefault("LANG", "en_US.UTF-8")
+    return env
+
+
+class StateStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self.data: Dict[str, Any] = {}
+        self._load()
+
+    def _default_state(self) -> Dict[str, Any]:
+        home = str(Path.home())
+        proj_id = "proj-default"
+        sess_id = "sess-welcome"
+        return {
+            "config": {
+                "agyBin": os.environ.get("AGY_BIN", "agy"),
+                "model": "",
+                "effort": "medium",
+                "mode": "accept-edits",
+                "skipPermissions": False,
+                "extraFlags": "",
+            },
+            "projects": [
+                {
+                    "id": proj_id,
+                    "name": Path(home).name or "home",
+                    "path": home,
+                    "createdAt": now_ms(),
+                }
+            ],
+            "sessions": [
+                {
+                    "id": sess_id,
+                    "projectId": proj_id,
+                    "title": "New Chat",
+                    "conversationId": "",
+                    "status": "idle",
+                    "updatedAt": now_ms(),
+                    "messages": [],
+                }
+            ],
+        }
+
+    def _load(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            try:
+                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and "projects" in loaded and "sessions" in loaded:
+                    self.data = loaded
+                    # Reset any stale running statuses from prior crash
+                    for s in self.data.get("sessions", []):
+                        if s.get("status") == "running":
+                            s["status"] = "idle"
+                    self.data.setdefault("config", self._default_state()["config"])
+                    return
+            except Exception:
+                pass
+        self.data = self._default_state()
+        self.save()
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+
+    @property
+    def config(self) -> Dict[str, Any]:
+        return self.data["config"]
+
+    def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        for p in self.data["projects"]:
+            if p["id"] == project_id:
+                return p
+        return None
+
+    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        for s in self.data["sessions"]:
+            if s["id"] == session_id:
+                return s
+        return None
+
+    def add_project(self, path: str, name: Optional[str] = None) -> Dict[str, Any]:
+        resolved = expand_path(path)
+        for existing in self.data["projects"]:
+            if existing["path"] == resolved:
+                return existing
+        proj = {
+            "id": f"proj-{uuid.uuid4().hex[:8]}",
+            "name": (name or Path(resolved).name or resolved).strip(),
+            "path": resolved,
+            "createdAt": now_ms(),
+        }
+        self.data["projects"].append(proj)
+        self.save()
+        return proj
+
+    def delete_project(self, project_id: str) -> bool:
+        before = len(self.data["projects"])
+        self.data["projects"] = [p for p in self.data["projects"] if p["id"] != project_id]
+        self.data["sessions"] = [s for s in self.data["sessions"] if s["projectId"] != project_id]
+        if len(self.data["projects"]) != before:
+            self.save()
+            return True
+        return False
+
+    def create_session(self, project_id: str, title: str = "New Chat") -> Dict[str, Any]:
+        if not self.get_project(project_id):
+            if self.data["projects"]:
+                project_id = self.data["projects"][0]["id"]
+            else:
+                proj = self.add_project(str(Path.home()))
+                project_id = proj["id"]
+        sess = {
+            "id": f"sess-{uuid.uuid4().hex[:10]}",
+            "projectId": project_id,
+            "title": title.strip() or "New Chat",
+            "conversationId": "",
+            "status": "idle",
+            "updatedAt": now_ms(),
+            "messages": [],
+        }
+        self.data["sessions"].insert(0, sess)
+        self.save()
+        return sess
+
+    def delete_session(self, session_id: str) -> bool:
+        before = len(self.data["sessions"])
+        self.data["sessions"] = [s for s in self.data["sessions"] if s["id"] != session_id]
+        if len(self.data["sessions"]) != before:
+            self.save()
+            return True
+        return False
+
+    def session_summaries(self) -> List[Dict[str, Any]]:
+        out = []
+        for s in self.data["sessions"]:
+            out.append(
+                {
+                    "id": s["id"],
+                    "projectId": s["projectId"],
+                    "title": s["title"],
+                    "conversationId": s.get("conversationId", ""),
+                    "status": s.get("status", "idle"),
+                    "updatedAt": s.get("updatedAt", 0),
+                    "messageCount": len(s.get("messages", [])),
+                }
+            )
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Pure Python RFC 6455 WebSocket Connection
+# ---------------------------------------------------------------------------
+
+
+class WebSocketClosed(Exception):
+    pass
+
+
+class WebSocketConn:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self.reader = reader
+        self.writer = writer
+        self.closed = False
+        self._write_lock = asyncio.Lock()
+
+    async def send_frame(self, opcode: int, payload: bytes) -> None:
+        if self.closed:
+            return
+        header = bytearray()
+        header.append(0x80 | (opcode & 0x0F))
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        async with self._write_lock:
+            if self.closed:
+                return
+            try:
+                self.writer.write(bytes(header) + payload)
+                await self.writer.drain()
+            except Exception:
+                self.closed = True
+
+    async def send_text(self, text: str) -> None:
+        await self.send_frame(0x1, text.encode("utf-8", errors="replace"))
+
+    async def send_json(self, obj: Any) -> None:
+        await self.send_text(json.dumps(obj, ensure_ascii=False))
+
+    async def close(self, code: int = 1000) -> None:
+        if not self.closed:
+            try:
+                await self.send_frame(0x8, struct.pack("!H", code))
+            except Exception:
+                pass
+            self.closed = True
+            try:
+                self.writer.close()
+            except Exception:
+                pass
+
+    async def recv(self) -> Tuple[int, bytes]:
+        fragments: List[bytes] = []
+        first_opcode: Optional[int] = None
+        while True:
+            try:
+                head = await self.reader.readexactly(2)
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                self.closed = True
+                raise WebSocketClosed()
+
+            b1, b2 = head[0], head[1]
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+
+            if length == 126:
+                ext = await self.reader.readexactly(2)
+                length = struct.unpack("!H", ext)[0]
+            elif length == 127:
+                ext = await self.reader.readexactly(8)
+                length = struct.unpack("!Q", ext)[0]
+
+            mask_key = await self.reader.readexactly(4) if masked else None
+            payload = await self.reader.readexactly(length) if length > 0 else b""
+
+            if masked and mask_key:
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+            if opcode == 0x8:  # Close
+                await self.close()
+                raise WebSocketClosed()
+            if opcode == 0x9:  # Ping
+                await self.send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+
+            if first_opcode is None:
+                first_opcode = opcode
+            fragments.append(payload)
+            if fin:
+                return first_opcode, b"".join(fragments)
+
+
+# ---------------------------------------------------------------------------
+# Interactive PTY Manager (Linux / Termux)
+# ---------------------------------------------------------------------------
+
+
+class PtySession:
+    def __init__(self, term_id: str, cwd: str, command: List[str], cols: int = 100, rows: int = 32):
+        self.term_id = term_id
+        self.cwd = cwd
+        self.command = command
+        self.cols = cols
+        self.rows = rows
+        self.master_fd: Optional[int] = None
+        self.proc: Optional[subprocess.Popen] = None
+        self.clients: Set[WebSocketConn] = set()
+        self.scrollback: collections.deque[bytes] = collections.deque(maxlen=400)
+        self.scrollback_bytes = 0
+        self.max_scrollback_bytes = 65536
+        self.alive = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        if not HAS_PTY:
+            raise RuntimeError("PTY is only available on Linux/Termux (not Windows).")
+        self._loop = loop
+        master_fd, slave_fd = pty.openpty()
+        self.master_fd = master_fd
+        self._set_winsize(self.cols, self.rows)
+
+        work_dir = self.cwd if os.path.isdir(self.cwd) else str(Path.home())
+        env = build_env()
+        self.proc = subprocess.Popen(
+            self.command,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=work_dir,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        os.set_blocking(master_fd, False)
+        self.alive = True
+        loop.add_reader(master_fd, self._on_readable)
+
+    def _set_winsize(self, cols: int, rows: int) -> None:
+        if self.master_fd is None or not HAS_PTY:
+            return
+        cols = max(20, min(cols, 500))
+        rows = max(5, min(rows, 200))
+        self.cols, self.rows = cols, rows
+        winsize = struct.pack("HHHH", rows, cols, 0, 0)
+        try:
+            fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsize)
+        except OSError:
+            pass
+
+    def resize(self, cols: int, rows: int) -> None:
+        self._set_winsize(cols, rows)
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGWINCH)
+            except OSError:
+                pass
+
+    def write(self, data: bytes) -> None:
+        if self.master_fd is None or not self.alive:
+            return
+        try:
+            os.write(self.master_fd, data)
+        except OSError:
+            pass
+
+    def _append_scrollback(self, chunk: bytes) -> None:
+        self.scrollback.append(chunk)
+        self.scrollback_bytes += len(chunk)
+        while self.scrollback_bytes > self.max_scrollback_bytes and len(self.scrollback) > 1:
+            removed = self.scrollback.popleft()
+            self.scrollback_bytes -= len(removed)
+
+    def get_replay_text(self) -> str:
+        return b"".join(self.scrollback).decode("utf-8", errors="replace")
+
+    def _on_readable(self) -> None:
+        if self.master_fd is None:
+            return
+        try:
+            data = os.read(self.master_fd, 8192)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+
+        if not data:
+            self._handle_exit()
+            return
+
+        self._append_scrollback(data)
+        text = data.decode("utf-8", errors="replace")
+        if self._loop:
+            self._loop.create_task(self._broadcast({"type": "output", "data": text}))
+
+    def _handle_exit(self) -> None:
+        self.alive = False
+        if self._loop and self.master_fd is not None:
+            try:
+                self._loop.remove_reader(self.master_fd)
+            except Exception:
+                pass
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        code = self.proc.poll() if self.proc else 0
+        if self._loop:
+            self._loop.create_task(self._broadcast({"type": "exit", "code": code}))
+
+    async def _broadcast(self, msg: Dict[str, Any]) -> None:
+        dead = []
+        for ws in list(self.clients):
+            if ws.closed:
+                dead.append(ws)
+                continue
+            await ws.send_json(msg)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    def stop(self) -> None:
+        self.alive = False
+        if self._loop and self.master_fd is not None:
+            try:
+                self._loop.remove_reader(self.master_fd)
+            except Exception:
+                pass
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+            except OSError:
+                try:
+                    self.proc.terminate()
+                except OSError:
+                    pass
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+
+
+# ---------------------------------------------------------------------------
+# Chat Runner (`agy -p --output-format stream-json` with text fallback)
+# ---------------------------------------------------------------------------
+
+
+def extract_stream_event(raw_line: str) -> Dict[str, Any]:
+    """
+    Normalizes an NDJSON line emitted by `agy --output-format stream-json`
+    into a unified event dict: {kind, text, conversationId, toolName, toolArgs, raw}.
+    Falls back to plain text delta if the line is not JSON.
+    """
+    stripped = raw_line.strip()
+    if not stripped:
+        return {"kind": "noop"}
+    if not stripped.startswith("{"):
+        return {"kind": "delta", "text": raw_line}
+    try:
+        obj = json.loads(stripped)
+    except json.JSONDecodeError:
+        return {"kind": "delta", "text": raw_line}
+
+    if not isinstance(obj, dict):
+        return {"kind": "delta", "text": raw_line}
+
+    conv_id = (
+        obj.get("conversation_id")
+        or obj.get("conversationId")
+        or obj.get("session_id")
+        or obj.get("sessionId")
+        or (obj.get("metadata") or {}).get("conversation_id")
+        or ""
+    )
+
+    ev_type = str(obj.get("type") or obj.get("event") or "").lower()
+
+    # Thinking / reasoning events
+    if ev_type in ("thought", "thinking", "reasoning", "thought_delta"):
+        text = obj.get("text") or obj.get("delta") or obj.get("content") or ""
+        return {"kind": "thought", "text": str(text), "conversationId": conv_id}
+
+    # Tool calls
+    if ev_type in ("tool_call", "tool_use", "function_call", "tool"):
+        name = obj.get("name") or obj.get("tool") or (obj.get("tool_call") or {}).get("name") or "tool"
+        args = obj.get("args") or obj.get("input") or obj.get("arguments") or {}
+        return {"kind": "tool_call", "toolName": str(name), "toolArgs": args, "conversationId": conv_id}
+
+    if ev_type in ("tool_result", "function_response"):
+        name = obj.get("name") or obj.get("tool") or "tool"
+        out = obj.get("output") or obj.get("result") or obj.get("content") or ""
+        return {"kind": "tool_result", "toolName": str(name), "text": str(out)[:400], "conversationId": conv_id}
+
+    # Errors
+    if ev_type == "error" or "error" in obj and isinstance(obj["error"], (str, dict)):
+        err = obj.get("error")
+        msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+        return {"kind": "error", "text": msg, "conversationId": conv_id}
+
+    # Final result / summary message
+    if ev_type in ("result", "done", "complete", "final"):
+        text = obj.get("result") or obj.get("text") or obj.get("response") or obj.get("content") or ""
+        return {"kind": "result", "text": str(text) if isinstance(text, str) else "", "conversationId": conv_id}
+
+    # Streaming text deltas (handles multiple CLI JSON formats)
+    delta = obj.get("delta")
+    if isinstance(delta, str):
+        return {"kind": "delta", "text": delta, "conversationId": conv_id}
+    if isinstance(delta, dict):
+        if delta.get("type") == "thinking_delta" or "thinking" in delta:
+            return {"kind": "thought", "text": str(delta.get("thinking") or delta.get("text") or ""), "conversationId": conv_id}
+        if "text" in delta:
+            return {"kind": "delta", "text": str(delta["text"]), "conversationId": conv_id}
+
+    if ev_type in ("message", "assistant", "text", "content", "chunk", "delta"):
+        # Handle nested content blocks (list of {type: text/thinking/tool_use})
+        content = obj.get("content")
+        if content is None and isinstance(obj.get("message"), dict):
+            content = obj["message"].get("content")
+        if isinstance(content, str):
+            return {"kind": "delta", "text": content, "conversationId": conv_id}
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, dict):
+                    if block.get("type") == "text" and block.get("text"):
+                        parts.append(str(block["text"]))
+                    elif block.get("text"):
+                        parts.append(str(block["text"]))
+                elif isinstance(block, str):
+                    parts.append(block)
+            if parts:
+                return {"kind": "delta", "text": "".join(parts), "conversationId": conv_id}
+        if isinstance(obj.get("text"), str):
+            return {"kind": "delta", "text": obj["text"], "conversationId": conv_id}
+
+    if conv_id:
+        return {"kind": "meta", "conversationId": conv_id}
+
+    return {"kind": "noop"}
+
+
+class BridgeServer:
+    def __init__(self, host: str, port: int, token: str, ui_dir: Optional[Path] = None):
+        self.host = host
+        self.port = port
+        self.token = token.strip()
+        self.ui_dir = ui_dir
+        self.store = StateStore(STATE_FILE)
+        self.chat_clients: Set[WebSocketConn] = set()
+        self.active_procs: Dict[str, asyncio.subprocess.Process] = {}
+        self.pty_sessions: Dict[str, PtySession] = {}
+        self.started_at = now_ms()
+
+    def _check_auth(self, headers: Dict[str, str], query: Dict[str, List[str]]) -> bool:
+        if not self.token:
+            return True
+        auth = headers.get("authorization", "")
+        if auth.startswith("Bearer ") and auth[7:].strip() == self.token:
+            return True
+        if headers.get("x-agy-token", "").strip() == self.token:
+            return True
+        q_tok = (query.get("token") or [""])[0].strip()
+        return q_tok == self.token
+
+    async def broadcast_chat(self, payload: Dict[str, Any]) -> None:
+        dead = []
+        for ws in list(self.chat_clients):
+            if ws.closed:
+                dead.append(ws)
+                continue
+            await ws.send_json(payload)
+        for ws in dead:
+            self.chat_clients.discard(ws)
+
+    def _resolve_agy_bin(self) -> str:
+        configured = self.store.config.get("agyBin", "agy").strip() or "agy"
+        found = shutil.which(configured, path=build_env().get("PATH"))
+        return found or configured
+
+    async def run_chat_turn(self, session_id: str, prompt: str) -> None:
+        sess = self.store.get_session(session_id)
+        if not sess:
+            return
+        proj = self.store.get_project(sess["projectId"])
+        cwd = proj["path"] if proj and os.path.isdir(proj["path"]) else str(Path.home())
+
+        # Cancel existing turn for this session if still active
+        if session_id in self.active_procs:
+            await self.cancel_chat_turn(session_id)
+
+        user_msg = {
+            "id": f"msg-{uuid.uuid4().hex[:8]}",
+            "role": "user",
+            "text": prompt,
+            "createdAt": now_ms(),
+        }
+        sess["messages"].append(user_msg)
+        if sess["title"] in ("New Chat", "Yeni Sohbet", "") and prompt.strip():
+            clean_title = re.sub(r"\s+", " ", prompt.strip())
+            sess["title"] = clean_title[:42] + ("…" if len(clean_title) > 42 else "")
+        sess["status"] = "running"
+        sess["updatedAt"] = now_ms()
+        self.store.save()
+
+        assistant_id = f"msg-{uuid.uuid4().hex[:8]}"
+        start_t = time.monotonic()
+
+        await self.broadcast_chat(
+            {
+                "type": "turn_start",
+                "sessionId": session_id,
+                "title": sess["title"],
+                "userMessage": user_msg,
+                "assistantId": assistant_id,
+            }
+        )
+
+        cfg = self.store.config
+        agy_bin = self._resolve_agy_bin()
+        base_args = [agy_bin, "-p", prompt]
+        if sess.get("conversationId"):
+            base_args += ["--conversation", sess["conversationId"]]
+        if cfg.get("model"):
+            base_args += ["--model", cfg["model"]]
+        if cfg.get("effort"):
+            base_args += ["--effort", cfg["effort"]]
+        if cfg.get("mode") and cfg["mode"] != "default":
+            base_args += ["--mode", cfg["mode"]]
+        if cfg.get("skipPermissions"):
+            base_args += ["--dangerously-skip-permissions"]
+        if cfg.get("extraFlags"):
+            try:
+                base_args += shlex.split(cfg["extraFlags"])
+            except ValueError:
+                pass
+
+        cmd_json = base_args + ["--output-format", "stream-json"]
+
+        text_parts: List[str] = []
+        thought_parts: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        stderr_lines: List[str] = []
+        final_result_text = ""
+
+        async def _execute(cmd: List[str]) -> int:
+            nonlocal final_result_text
+            env = build_env()
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=cwd,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            self.active_procs[session_id] = proc
+
+            async def _read_stderr():
+                assert proc.stderr is not None
+                while True:
+                    line = await proc.stderr.readline()
+                    if not line:
+                        break
+                    stderr_lines.append(line.decode("utf-8", errors="replace"))
+
+            stderr_task = asyncio.create_task(_read_stderr())
+            assert proc.stdout is not None
+            try:
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace")
+                    ev = extract_stream_event(line)
+                    if ev.get("conversationId"):
+                        sess["conversationId"] = ev["conversationId"]
+                    kind = ev.get("kind")
+                    if kind == "delta" and ev.get("text"):
+                        text_parts.append(ev["text"])
+                        await self.broadcast_chat(
+                            {
+                                "type": "delta",
+                                "sessionId": session_id,
+                                "assistantId": assistant_id,
+                                "text": ev["text"],
+                            }
+                        )
+                    elif kind == "thought" and ev.get("text"):
+                        thought_parts.append(ev["text"])
+                        await self.broadcast_chat(
+                            {
+                                "type": "thought",
+                                "sessionId": session_id,
+                                "assistantId": assistant_id,
+                                "text": ev["text"],
+                            }
+                        )
+                    elif kind == "tool_call":
+                        tc = {"name": ev.get("toolName", "tool"), "args": ev.get("toolArgs", {})}
+                        tool_calls.append(tc)
+                        await self.broadcast_chat(
+                            {
+                                "type": "tool_call",
+                                "sessionId": session_id,
+                                "assistantId": assistant_id,
+                                "tool": tc,
+                            }
+                        )
+                    elif kind == "result" and ev.get("text"):
+                        final_result_text = ev["text"]
+                    elif kind == "error" and ev.get("text"):
+                        stderr_lines.append(ev["text"] + "\n")
+            finally:
+                await stderr_task
+                rc = await proc.wait()
+                self.active_procs.pop(session_id, None)
+            return rc
+
+        try:
+            rc = await _execute(cmd_json)
+            # If agy version does not accept --output-format stream-json, retry plain
+            err_blob = "".join(stderr_lines)
+            if rc != 0 and not text_parts and ("output-format" in err_blob or "unknown flag" in err_blob.lower()):
+                stderr_lines.clear()
+                rc = await _execute(base_args)
+                err_blob = "".join(stderr_lines)
+
+            worked_ms = int((time.monotonic() - start_t) * 1000)
+            full_text = "".join(text_parts).strip() or final_result_text.strip()
+            if not full_text:
+                if err_blob.strip():
+                    full_text = f"⚠️ CLI Hatası (exit {rc}):\n```\n{err_blob.strip()}\n```"
+                elif rc != 0:
+                    full_text = f"⚠️ `agy` komutu çıkış kodu {rc} ile sonlandı."
+                else:
+                    full_text = "(Yanıt boş döndü)"
+
+            assistant_msg = {
+                "id": assistant_id,
+                "role": "assistant",
+                "text": full_text,
+                "thoughts": "".join(thought_parts).strip(),
+                "toolCalls": tool_calls,
+                "workedMs": worked_ms,
+                "createdAt": now_ms(),
+            }
+            sess["messages"].append(assistant_msg)
+            sess["status"] = "idle"
+            sess["updatedAt"] = now_ms()
+            self.store.save()
+
+            await self.broadcast_chat(
+                {
+                    "type": "turn_done",
+                    "sessionId": session_id,
+                    "title": sess["title"],
+                    "message": assistant_msg,
+                }
+            )
+        except FileNotFoundError:
+            worked_ms = int((time.monotonic() - start_t) * 1000)
+            err_msg = (
+                f"⚠️ `{agy_bin}` komutu Termux PATH içinde bulunamadı.\n\n"
+                "Ayarlar'dan (`⚙`) `agy` yolunu kontrol et veya canlı **Terminal** sekmesinde `which agy` çalıştır."
+            )
+            assistant_msg = {
+                "id": assistant_id,
+                "role": "assistant",
+                "text": err_msg,
+                "thoughts": "",
+                "toolCalls": [],
+                "workedMs": worked_ms,
+                "createdAt": now_ms(),
+            }
+            sess["messages"].append(assistant_msg)
+            sess["status"] = "idle"
+            sess["updatedAt"] = now_ms()
+            self.store.save()
+            await self.broadcast_chat(
+                {
+                    "type": "turn_done",
+                    "sessionId": session_id,
+                    "title": sess["title"],
+                    "message": assistant_msg,
+                }
+            )
+        except Exception as exc:
+            worked_ms = int((time.monotonic() - start_t) * 1000)
+            assistant_msg = {
+                "id": assistant_id,
+                "role": "assistant",
+                "text": f"⚠️ Beklenmeyen hata: `{exc}`",
+                "thoughts": "",
+                "toolCalls": [],
+                "workedMs": worked_ms,
+                "createdAt": now_ms(),
+            }
+            sess["messages"].append(assistant_msg)
+            sess["status"] = "idle"
+            sess["updatedAt"] = now_ms()
+            self.store.save()
+            await self.broadcast_chat(
+                {
+                    "type": "turn_done",
+                    "sessionId": session_id,
+                    "title": sess["title"],
+                    "message": assistant_msg,
+                }
+            )
+
+    async def cancel_chat_turn(self, session_id: str) -> bool:
+        proc = self.active_procs.get(session_id)
+        if not proc:
+            return False
+        try:
+            proc.send_signal(signal.SIGINT)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return True
+
+    # -----------------------------------------------------------------------
+    # HTTP & WebSocket Connection Handler
+    # -----------------------------------------------------------------------
+
+    async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            request_line = await asyncio.wait_for(reader.readline(), timeout=15)
+            if not request_line:
+                writer.close()
+                return
+            parts = request_line.decode("latin-1").strip().split(" ")
+            if len(parts) < 2:
+                writer.close()
+                return
+            method, raw_target = parts[0].upper(), parts[1]
+
+            headers: Dict[str, str] = {}
+            while True:
+                line = await reader.readline()
+                if not line or line in (b"\r\n", b"\n"):
+                    break
+                decoded = line.decode("latin-1").strip()
+                if ":" in decoded:
+                    k, v = decoded.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            parsed = urllib.parse.urlparse(raw_target)
+            path = parsed.path
+            query = urllib.parse.parse_qs(parsed.query)
+
+            # CORS preflight
+            if method == "OPTIONS":
+                await self._send_http(writer, 204, b"", "text/plain")
+                return
+
+            # WebSocket upgrade
+            if headers.get("upgrade", "").lower() == "websocket":
+                if not self._check_auth(headers, query):
+                    await self._send_http(writer, 401, b'{"error":"Unauthorized"}', "application/json")
+                    return
+                await self._handle_websocket(reader, writer, path, query, headers)
+                return
+
+            # Read request body
+            content_length = int(headers.get("content-length", "0") or "0")
+            body = await reader.readexactly(content_length) if content_length > 0 else b""
+
+            # API routes require auth if token is set
+            if path.startswith("/api/"):
+                if path != "/api/health" and not self._check_auth(headers, query):
+                    await self._send_json(writer, 401, {"error": "Unauthorized"})
+                    return
+                await self._handle_api(writer, method, path, query, body)
+                return
+
+            # Static UI fallback
+            await self._handle_static(writer, path)
+        except Exception:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _send_http(
+        self,
+        writer: asyncio.StreamWriter,
+        status: int,
+        body: bytes,
+        content_type: str = "application/json; charset=utf-8",
+    ) -> None:
+        reasons = {
+            200: "OK",
+            201: "Created",
+            204: "No Content",
+            400: "Bad Request",
+            401: "Unauthorized",
+            404: "Not Found",
+            405: "Method Not Allowed",
+            500: "Internal Server Error",
+        }
+        reason = reasons.get(status, "OK")
+        resp = (
+            f"HTTP/1.1 {status} {reason}\r\n"
+            f"Content-Type: {content_type}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: Content-Type, Authorization, X-Agy-Token\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("latin-1") + body
+        writer.write(resp)
+        await writer.drain()
+        writer.close()
+
+    async def _send_json(self, writer: asyncio.StreamWriter, status: int, data: Any) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        await self._send_http(writer, status, body, "application/json; charset=utf-8")
+
+    async def _handle_static(self, writer: asyncio.StreamWriter, path: str) -> None:
+        if not self.ui_dir or not self.ui_dir.is_dir():
+            await self._send_json(
+                writer,
+                200,
+                {"name": "AGY Remote Termux Bridge", "version": VERSION, "status": "ok"},
+            )
+            return
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        target = (self.ui_dir / rel).resolve()
+        if not str(target).startswith(str(self.ui_dir.resolve())) or not target.is_file():
+            target = self.ui_dir / "index.html"
+        if not target.is_file():
+            await self._send_json(writer, 404, {"error": "Not found"})
+            return
+        mime, _ = mimetypes.guess_type(str(target))
+        await self._send_http(writer, 200, target.read_bytes(), mime or "application/octet-stream")
+
+    async def _handle_api(
+        self,
+        writer: asyncio.StreamWriter,
+        method: str,
+        path: str,
+        query: Dict[str, List[str]],
+        body: bytes,
+    ) -> None:
+        payload: Dict[str, Any] = {}
+        if body:
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except Exception:
+                await self._send_json(writer, 400, {"error": "Invalid JSON"})
+                return
+
+        if method == "GET" and path == "/api/health":
+            agy_path = shutil.which(self.store.config.get("agyBin", "agy"), path=build_env().get("PATH"))
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "ok": True,
+                    "version": VERSION,
+                    "ptySupported": HAS_PTY,
+                    "agyFound": bool(agy_path),
+                    "agyPath": agy_path or self.store.config.get("agyBin", "agy"),
+                    "home": str(Path.home()),
+                    "uptimeMs": now_ms() - self.started_at,
+                    "authRequired": bool(self.token),
+                },
+            )
+            return
+
+        if method == "GET" and path == "/api/state":
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "config": self.store.config,
+                    "projects": self.store.data["projects"],
+                    "sessions": self.store.session_summaries(),
+                },
+            )
+            return
+
+        if method == "GET" and path == "/api/config":
+            await self._send_json(writer, 200, self.store.config)
+            return
+
+        if method == "POST" and path == "/api/config":
+            for k in ("agyBin", "model", "effort", "mode", "skipPermissions", "extraFlags"):
+                if k in payload:
+                    self.store.config[k] = payload[k]
+            self.store.save()
+            await self._send_json(writer, 200, self.store.config)
+            return
+
+        if method == "GET" and path == "/api/projects":
+            await self._send_json(writer, 200, {"projects": self.store.data["projects"]})
+            return
+
+        if method == "POST" and path == "/api/projects":
+            p_path = str(payload.get("path", "")).strip()
+            p_name = payload.get("name")
+            if not p_path:
+                await self._send_json(writer, 400, {"error": "path is required"})
+                return
+            proj = self.store.add_project(p_path, p_name)
+            await self._send_json(writer, 201, proj)
+            return
+
+        m_proj = re.match(r"^/api/projects/([^/]+)$", path)
+        if method == "DELETE" and m_proj:
+            deleted = self.store.delete_project(m_proj.group(1))
+            await self._send_json(writer, 200 if deleted else 404, {"deleted": deleted})
+            return
+
+        if method == "GET" and path == "/api/sessions":
+            await self._send_json(writer, 200, {"sessions": self.store.session_summaries()})
+            return
+
+        if method == "POST" and path == "/api/sessions":
+            proj_id = str(payload.get("projectId", ""))
+            title = str(payload.get("title", "New Chat"))
+            sess = self.store.create_session(proj_id, title)
+            await self._send_json(writer, 201, sess)
+            return
+
+        m_sess = re.match(r"^/api/sessions/([^/]+)$", path)
+        if m_sess:
+            sid = m_sess.group(1)
+            if method == "GET":
+                sess = self.store.get_session(sid)
+                if not sess:
+                    await self._send_json(writer, 404, {"error": "Session not found"})
+                    return
+                await self._send_json(writer, 200, sess)
+                return
+            if method == "DELETE":
+                await self.cancel_chat_turn(sid)
+                deleted = self.store.delete_session(sid)
+                await self._send_json(writer, 200 if deleted else 404, {"deleted": deleted})
+                return
+
+        m_chat = re.match(r"^/api/sessions/([^/]+)/chat$", path)
+        if method == "POST" and m_chat:
+            sid = m_chat.group(1)
+            prompt = str(payload.get("prompt", "")).strip()
+            if not prompt:
+                await self._send_json(writer, 400, {"error": "prompt is required"})
+                return
+            if not self.store.get_session(sid):
+                await self._send_json(writer, 404, {"error": "Session not found"})
+                return
+            asyncio.create_task(self.run_chat_turn(sid, prompt))
+            await self._send_json(writer, 200, {"accepted": True, "sessionId": sid})
+            return
+
+        m_cancel = re.match(r"^/api/sessions/([^/]+)/cancel$", path)
+        if method == "POST" and m_cancel:
+            cancelled = await self.cancel_chat_turn(m_cancel.group(1))
+            await self._send_json(writer, 200, {"cancelled": cancelled})
+            return
+
+        if method == "GET" and path == "/api/fs/list":
+            raw_dir = (query.get("path") or [str(Path.home())])[0]
+            target = Path(expand_path(raw_dir))
+            if not target.is_dir():
+                await self._send_json(writer, 400, {"error": f"Not a directory: {target}"})
+                return
+            dirs = []
+            try:
+                for entry in sorted(target.iterdir(), key=lambda x: x.name.lower()):
+                    if entry.is_dir() and not entry.name.startswith("."):
+                        dirs.append({"name": entry.name, "path": str(entry)})
+            except PermissionError:
+                pass
+            await self._send_json(
+                writer,
+                200,
+                {
+                    "path": str(target),
+                    "parent": str(target.parent) if target.parent != target else "",
+                    "dirs": dirs[:100],
+                },
+            )
+            return
+
+        if method == "GET" and path == "/api/models":
+            agy_bin = self._resolve_agy_bin()
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    agy_bin,
+                    "models",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=build_env(),
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+                lines = [l.strip() for l in out.decode("utf-8", errors="replace").splitlines() if l.strip()]
+                await self._send_json(writer, 200, {"models": lines})
+            except Exception as exc:
+                await self._send_json(writer, 200, {"models": [], "error": str(exc)})
+            return
+
+        await self._send_json(writer, 404, {"error": f"Unknown route: {method} {path}"})
+
+    async def _handle_websocket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        path: str,
+        query: Dict[str, List[str]],
+        headers: Dict[str, str],
+    ) -> None:
+        ws_key = headers.get("sec-websocket-key", "")
+        if not ws_key:
+            await self._send_http(writer, 400, b"Missing Sec-WebSocket-Key", "text/plain")
+            return
+        accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+        handshake = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode("latin-1")
+        writer.write(handshake)
+        await writer.drain()
+
+        ws = WebSocketConn(reader, writer)
+        if path == "/ws/chat":
+            await self._ws_chat_loop(ws)
+        elif path == "/ws/terminal":
+            await self._ws_terminal_loop(ws, query)
+        else:
+            await ws.close(1008)
+
+    async def _ws_chat_loop(self, ws: WebSocketConn) -> None:
+        self.chat_clients.add(ws)
+        try:
+            await ws.send_json(
+                {
+                    "type": "hello",
+                    "version": VERSION,
+                    "ptySupported": HAS_PTY,
+                }
+            )
+            while True:
+                opcode, payload = await ws.recv()
+                if opcode != 0x1:
+                    continue
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                mtype = msg.get("type")
+                if mtype == "ping":
+                    await ws.send_json({"type": "pong"})
+                elif mtype == "chat":
+                    sid = str(msg.get("sessionId", ""))
+                    prompt = str(msg.get("prompt", "")).strip()
+                    if sid and prompt:
+                        asyncio.create_task(self.run_chat_turn(sid, prompt))
+                elif mtype == "cancel":
+                    sid = str(msg.get("sessionId", ""))
+                    if sid:
+                        await self.cancel_chat_turn(sid)
+        except WebSocketClosed:
+            pass
+        finally:
+            self.chat_clients.discard(ws)
+
+    def _get_or_create_pty(
+        self,
+        term_id: str,
+        cwd: str,
+        mode: str,
+        cols: int,
+        rows: int,
+        restart: bool = False,
+    ) -> PtySession:
+        existing = self.pty_sessions.get(term_id)
+        if existing and restart:
+            existing.stop()
+            self.pty_sessions.pop(term_id, None)
+            existing = None
+
+        if existing and existing.alive:
+            return existing
+
+        agy_bin = self._resolve_agy_bin()
+        if mode == "shell":
+            shell = os.environ.get("SHELL") or shutil.which("bash") or "/bin/sh"
+            cmd = [shell, "-l"]
+        elif mode == "agy-continue":
+            cmd = [agy_bin, "-c"]
+        else:
+            cmd = [agy_bin]
+
+        sess = PtySession(term_id=term_id, cwd=cwd, command=cmd, cols=cols, rows=rows)
+        sess.start(asyncio.get_running_loop())
+        self.pty_sessions[term_id] = sess
+        return sess
+
+    async def _ws_terminal_loop(self, ws: WebSocketConn, query: Dict[str, List[str]]) -> None:
+        if not HAS_PTY:
+            await ws.send_json(
+                {
+                    "type": "output",
+                    "data": "\r\n\x1b[33m[AGY Remote] PTY yalnızca Android Termux / Linux üzerinde çalışır.\x1b[0m\r\n",
+                }
+            )
+            try:
+                while True:
+                    await ws.recv()
+            except WebSocketClosed:
+                return
+
+        term_id = (query.get("id") or ["main"])[0]
+        project_id = (query.get("projectId") or [""])[0]
+        mode = (query.get("mode") or ["agy"])[0]
+        restart = (query.get("restart") or ["0"])[0] == "1"
+        cols = int((query.get("cols") or ["90"])[0])
+        rows = int((query.get("rows") or ["28"])[0])
+
+        proj = self.store.get_project(project_id) if project_id else None
+        cwd = proj["path"] if proj else str(Path.home())
+
+        try:
+            pty_sess = self._get_or_create_pty(term_id, cwd, mode, cols, rows, restart=restart)
+        except Exception as exc:
+            await ws.send_json({"type": "output", "data": f"\r\n\x1b[31m[PTY Hatası] {exc}\x1b[0m\r\n"})
+            await ws.close()
+            return
+
+        pty_sess.clients.add(ws)
+        try:
+            replay = pty_sess.get_replay_text()
+            if replay:
+                await ws.send_json({"type": "output", "data": replay})
+            await ws.send_json({"type": "ready", "termId": term_id, "cwd": pty_sess.cwd, "mode": mode})
+
+            while True:
+                opcode, payload = await ws.recv()
+                if opcode != 0x1:
+                    continue
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                mtype = msg.get("type")
+                if mtype == "input":
+                    data = str(msg.get("data", ""))
+                    if data:
+                        pty_sess.write(data.encode("utf-8", errors="replace"))
+                elif mtype == "resize":
+                    c = int(msg.get("cols", 90))
+                    r = int(msg.get("rows", 28))
+                    pty_sess.resize(c, r)
+                elif mtype == "restart":
+                    new_mode = str(msg.get("mode", mode))
+                    pty_sess.clients.discard(ws)
+                    pty_sess = self._get_or_create_pty(term_id, cwd, new_mode, pty_sess.cols, pty_sess.rows, restart=True)
+                    pty_sess.clients.add(ws)
+                    await ws.send_json({"type": "ready", "termId": term_id, "cwd": pty_sess.cwd, "mode": new_mode})
+        except WebSocketClosed:
+            pass
+        finally:
+            pty_sess.clients.discard(ws)
+
+
+async def run_server(host: str, port: int, token: str, ui_dir: Optional[Path]) -> None:
+    bridge = BridgeServer(host=host, port=port, token=token, ui_dir=ui_dir)
+    server = await asyncio.start_server(bridge.handle_client, host, port)
+    print(f"[agy-bridge] v{VERSION} listening on http://{host}:{port} (PTY={HAS_PTY})", flush=True)
+    async with server:
+        await server.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="AGY Remote Termux Bridge Server")
+    parser.add_argument("--host", default=os.environ.get("AGY_BRIDGE_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("AGY_BRIDGE_PORT", "8787")))
+    parser.add_argument("--token", default=os.environ.get("AGY_BRIDGE_TOKEN", ""))
+    parser.add_argument("--ui-dir", default=os.environ.get("AGY_BRIDGE_UI_DIR", ""))
+    args = parser.parse_args()
+
+    ui_dir: Optional[Path] = None
+    if args.ui_dir:
+        ui_dir = Path(args.ui_dir)
+    else:
+        sibling_ui = Path(__file__).resolve().parent.parent / "android-app" / "app" / "src" / "main" / "assets" / "ui"
+        local_ui = Path(__file__).resolve().parent / "ui"
+        if local_ui.is_dir():
+            ui_dir = local_ui
+        elif sibling_ui.is_dir():
+            ui_dir = sibling_ui
+
+    try:
+        asyncio.run(run_server(args.host, args.port, args.token, ui_dir))
+    except KeyboardInterrupt:
+        print("\n[agy-bridge] stopped.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
