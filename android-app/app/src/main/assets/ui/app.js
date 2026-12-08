@@ -20,7 +20,8 @@
     yolo: "YOLO",
   };
 
-  const EFFORT_LABELS = { "": "", low: "Low", medium: "Med", high: "High", max: "Max" };
+  const EFFORT_LABELS = { "": "", low: "Low", medium: "Med", high: "High", xhigh: "XHigh" };
+  const REVERT_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
 
   const SLASH_COMMANDS = [
     { cmd: "/plan ", desc: "Create a step-by-step plan first" },
@@ -690,6 +691,7 @@
         text: "",
         thoughts: "",
         toolCalls: [],
+        thinkingTokens: 0,
         startedAt: Date.now(),
         timer: setInterval(() => { if (state.activeSessionId === sid) updateStreamingTimerUI(sid); }, 500),
       };
@@ -715,8 +717,34 @@
       }
     } else if (ev.type === "tool_result") {
       const st = state.streaming[sid];
-      if (st && st.toolCalls.length > 0 && ev.text) {
-        st.toolCalls[st.toolCalls.length - 1].result = ev.text;
+      if (st) {
+        let matched = null;
+        if (ev.stepIndex != null) {
+          for (let i = st.toolCalls.length - 1; i >= 0; i--) {
+            if (st.toolCalls[i].stepIndex === ev.stepIndex) { matched = st.toolCalls[i]; break; }
+          }
+        }
+        if (!matched && st.toolCalls.length > 0) matched = st.toolCalls[st.toolCalls.length - 1];
+        if (matched) {
+          matched.result = ev.text || "";
+          matched.status = "done";
+          if (ev.durationSec != null) matched.durationSec = ev.durationSec;
+        } else {
+          st.toolCalls.push({
+            stepIndex: ev.stepIndex,
+            name: ev.toolName || "tool",
+            summary: ev.toolSummary || "",
+            result: ev.text || "",
+            status: "done",
+            durationSec: ev.durationSec,
+          });
+        }
+        if (state.activeSessionId === sid) updateStreamingTraceUI(sid);
+      }
+    } else if (ev.type === "thinking_stats") {
+      const st = state.streaming[sid];
+      if (st) {
+        st.thinkingTokens = ev.thinkingTokens || st.thinkingTokens || 0;
         if (state.activeSessionId === sid) updateStreamingTraceUI(sid);
       }
     } else if (ev.type === "turn_done") {
@@ -780,23 +808,80 @@
     return "Other";
   }
 
+  const TIER_RE = /[-_](low|medium|high|xhigh|max)$/i;
+  const DESC_TIER_RE = /\s*\((low|medium|high|xhigh|max)\)\s*$/i;
+
+  function parseModelTier(m) {
+    const id = String(m.id || "").trim();
+    const mId = id.match(TIER_RE);
+    const tier = mId ? mId[1].toLowerCase() : "";
+    const baseId = mId ? id.slice(0, -mId[0].length) : id;
+    const rawDesc = String(m.description || "").trim();
+    const cleanName = rawDesc
+      ? rawDesc.replace(DESC_TIER_RE, "").trim()
+      : formatModelDisplay(baseId, "");
+    return { baseId, tier, cleanName };
+  }
+
+  function getModelFamilies() {
+    const map = new Map();
+    for (const m of state.models) {
+      const { baseId, tier, cleanName } = parseModelTier(m);
+      if (!map.has(baseId)) {
+        map.set(baseId, { baseId, name: cleanName, provider: detectModelProvider(baseId), tiers: {}, fallbackId: m.id });
+      }
+      const fam = map.get(baseId);
+      if (tier) fam.tiers[tier] = m.id;
+      else fam.fallbackId = m.id;
+    }
+    return Array.from(map.values());
+  }
+
+  function findFamilyForModelId(id) {
+    if (!id) return null;
+    const fams = getModelFamilies();
+    for (const f of fams) {
+      if (f.baseId === id || f.fallbackId === id || Object.values(f.tiers).includes(id)) return f;
+    }
+    return null;
+  }
+
+  function resolveModelIdForTier(fam, desiredEffort) {
+    if (!fam) return "";
+    const tiers = fam.tiers || {};
+    const keys = Object.keys(tiers);
+    if (keys.length === 0) return fam.fallbackId;
+    if (desiredEffort && tiers[desiredEffort]) return tiers[desiredEffort];
+    return tiers.high || tiers.medium || tiers.low || tiers.xhigh || tiers[keys[0]] || fam.fallbackId;
+  }
+
   function prettifyModel(id) {
     if (!id) return "Auto";
-    const found = state.models.find((m) => m.id === id);
-    return formatModelDisplay(id, found?.label || "");
+    const fam = findFamilyForModelId(id);
+    if (fam) return fam.name;
+    const stripped = id.replace(TIER_RE, "");
+    return formatModelDisplay(stripped, "");
   }
 
   function updateComposerControls() {
-    el.composerModelLabel.textContent = prettifyModel(state.config.model);
-    const eff = EFFORT_LABELS[state.config.effort || ""] || "";
+    const curId = state.config.model || "";
+    const fam = findFamilyForModelId(curId);
+    const idTierMatch = curId.match(TIER_RE);
+    const activeEffort = idTierMatch ? idTierMatch[1].toLowerCase() : (state.config.effort || "");
+
+    el.composerModelLabel.textContent = prettifyModel(curId);
+    const eff = EFFORT_LABELS[activeEffort] || "";
     el.composerEffortBadge.textContent = eff;
     el.composerEffortBadge.hidden = !eff;
 
     const modeKey = state.config.skipPermissions ? "yolo" : (state.config.mode || "auto");
     el.composerModeLabel.textContent = MODE_LABELS[modeKey] || "Auto";
 
+    const hasExplicitTiers = fam && Object.keys(fam.tiers).length > 0;
     document.querySelectorAll(".effort-opt").forEach((b) => {
-      b.classList.toggle("is-active", (b.dataset.effort || "") === (state.config.effort || ""));
+      const opt = b.dataset.effort || "";
+      b.classList.toggle("is-active", opt === activeEffort);
+      b.disabled = Boolean(hasExplicitTiers && opt && !fam.tiers[opt]);
     });
     document.querySelectorAll(".mode-choice").forEach((b) => {
       b.classList.toggle("is-selected", b.dataset.mode === modeKey);
@@ -816,32 +901,37 @@
       }
       updateComposerControls();
       renderModelList();
-      if (showNotice) showToast(state.models.length ? `${state.models.length} models loaded` : "Sign in to load models");
+      if (showNotice) {
+        const famCount = getModelFamilies().length;
+        showToast(famCount ? `${famCount} model${famCount > 1 ? "s" : ""} loaded` : "Sign in to load models");
+      }
     } catch (_) { renderModelList(); }
   }
 
   function renderModelList() {
     const activeId = state.config.model || "";
+    const activeFam = findFamilyForModelId(activeId);
     el.modelList.innerHTML = "";
 
-    const addRow = (id, name, sub) => {
+    const addRow = (selected, name, sub, onClick) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "model-row" + (activeId === id ? " is-selected" : "");
+      btn.className = "model-row" + (selected ? " is-selected" : "");
       btn.innerHTML = `
         <span class="model-row-main">
           <span class="model-row-name">${escapeHtml(name)}</span>
           ${sub ? `<span class="model-row-sub">${escapeHtml(sub)}</span>` : ""}
         </span>
-        ${activeId === id ? '<span class="model-check">✓</span>' : ""}
+        ${selected ? '<span class="model-check">✓</span>' : ""}
       `;
-      btn.addEventListener("click", () => selectModel(id));
+      btn.addEventListener("click", onClick);
       el.modelList.appendChild(btn);
     };
 
-    addRow("", "Auto", "Uses active Antigravity CLI default");
+    addRow(!activeId, "Auto", "Uses Antigravity CLI default", () => selectModel(""));
 
-    if (state.models.length === 0) {
+    const families = getModelFamilies();
+    if (families.length === 0) {
       const hint = document.createElement("div");
       hint.className = "model-empty-hint";
       hint.textContent = state.authSignedIn === false
@@ -853,10 +943,9 @@
 
     const order = ["Google Gemini", "Anthropic Claude", "OpenAI", "Other"];
     const groups = new Map();
-    for (const m of state.models) {
-      const g = detectModelProvider(m.id);
-      if (!groups.has(g)) groups.set(g, []);
-      groups.get(g).push(m);
+    for (const f of families) {
+      if (!groups.has(f.provider)) groups.set(f.provider, []);
+      groups.get(f.provider).push(f);
     }
 
     for (const gName of order) {
@@ -866,10 +955,16 @@
       lbl.className = "model-group-label";
       lbl.textContent = gName;
       el.modelList.appendChild(lbl);
-      for (const m of list) {
-        const display = formatModelDisplay(m.id, m.label);
-        const sub = m.description || (display !== m.id ? m.id : "");
-        addRow(m.id, display, sub);
+      for (const fam of list) {
+        const tierList = ["low", "medium", "high", "xhigh", "max"]
+          .filter((t) => fam.tiers[t])
+          .map((t) => EFFORT_LABELS[t] || t);
+        const sub = tierList.length > 0 ? tierList.join(" · ") : fam.baseId;
+        const isSel = Boolean(activeFam && activeFam.baseId === fam.baseId);
+        addRow(isSel, fam.name, sub, () => {
+          const targetId = resolveModelIdForTier(fam, state.config.effort || "high");
+          selectModel(targetId);
+        });
       }
     }
   }
@@ -877,11 +972,16 @@
   async function selectModel(modelId) {
     haptic();
     state.config.model = modelId;
+    const mTier = modelId ? modelId.match(TIER_RE) : null;
+    if (mTier) state.config.effort = mTier[1].toLowerCase();
     updateComposerControls();
     renderModelList();
-    el.modelPopover.hidden = true;
+    closeAllPopovers();
     try {
-      await api("/api/config", { method: "POST", body: JSON.stringify({ model: modelId }) });
+      await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({ model: modelId, effort: state.config.effort || "" }),
+      });
       showToast(`Model: ${prettifyModel(modelId)}`);
     } catch (_) {}
   }
@@ -889,8 +989,18 @@
   async function selectEffort(effort) {
     haptic();
     state.config.effort = effort;
+    const fam = findFamilyForModelId(state.config.model || "");
+    if (fam && Object.keys(fam.tiers).length > 0) {
+      state.config.model = resolveModelIdForTier(fam, effort);
+    }
     updateComposerControls();
-    try { await api("/api/config", { method: "POST", body: JSON.stringify({ effort }) }); } catch (_) {}
+    renderModelList();
+    try {
+      await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({ model: state.config.model || "", effort }),
+      });
+    } catch (_) {}
   }
 
   async function selectMode(mode) {
@@ -1158,6 +1268,7 @@
         text: stream.text,
         thoughts: stream.thoughts,
         toolCalls: stream.toolCalls,
+        thinkingTokens: stream.thinkingTokens || 0,
         workedMs: Date.now() - stream.startedAt,
         createdAt: stream.startedAt,
       }, true, true));
@@ -1186,8 +1297,12 @@
     row.classList.add("msg-assistant");
     const stepCount = Array.isArray(m.toolCalls) ? m.toolCalls.length : 0;
     const hasThoughts = Boolean(m.thoughts && m.thoughts.trim());
-    const hasTrace = hasThoughts || stepCount > 0;
-    const traceSummary = buildTraceLabel(isStreaming, m.workedMs, stepCount, hasThoughts);
+    const thinkingTokens = Number(m.thinkingTokens || 0);
+    const hasTrace = hasThoughts || stepCount > 0 || thinkingTokens > 0;
+    const activeTool = isStreaming && stepCount > 0 && m.toolCalls[stepCount - 1]?.status === "running"
+      ? m.toolCalls[stepCount - 1]
+      : null;
+    const traceSummary = buildTraceLabel(isStreaming, m.workedMs, stepCount, hasThoughts, thinkingTokens, activeTool);
 
     const diffBarHtml = m.diffSummary && m.diffSummary.filesChanged > 0
       ? `<div class="diff-inline-row">
@@ -1204,7 +1319,7 @@
         ${hasTrace ? '<span class="thought-chev">›</span>' : ""}
       </button>
       <div class="trace-drawer" data-role="trace" ${hasTrace && isStreaming ? "" : "hidden"}>
-        ${renderTraceHtml(m.toolCalls, m.thoughts)}
+        ${renderTraceHtml(m.toolCalls, m.thoughts, thinkingTokens)}
       </div>
       <div class="agent-body" data-role="body">
         ${m.text ? renderMarkdown(m.text) : (isStreaming ? '<p style="color:#636366">...</p>' : "")}
@@ -1217,6 +1332,7 @@
                <button type="button" class="msg-footer-btn" data-action="copy" title="Copy">${COPY_SVG}</button>
                <button type="button" class="msg-footer-btn" data-action="raw" title="Raw text">A|</button>
                <button type="button" class="msg-footer-btn" data-action="share" title="Share">${SHARE_SVG}</button>
+               <button type="button" class="msg-footer-btn" data-action="revert" title="Revert to before this turn">${REVERT_SVG}</button>
                ${isLast ? `<button type="button" class="msg-footer-btn" data-action="retry" title="Retry">${RETRY_SVG}</button>` : ""}
              </div>`
       }
@@ -1235,6 +1351,29 @@
     row.querySelector("[data-open-review]")?.addEventListener("click", () => openAuxPane("changes"));
     row.querySelector('[data-action="copy"]')?.addEventListener("click", () => copyText(m.text || ""));
     row.querySelector('[data-action="share"]')?.addEventListener("click", () => shareText(state.activeSession?.title || "AGY Remote", m.text || ""));
+    row.querySelector('[data-action="revert"]')?.addEventListener("click", async () => {
+      if (!state.activeSessionId) return;
+      haptic();
+      const msgs = state.activeSession?.messages || [];
+      const idx = msgs.findIndex((x) => x.id === m.id);
+      const prevUserText = idx > 0 && msgs[idx - 1]?.role === "user" ? msgs[idx - 1].text : "";
+      if (!window.confirm("Revert conversation to before this turn?")) return;
+      try {
+        const updated = await api(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/revert`, {
+          method: "POST",
+          body: JSON.stringify({ messageId: m.id }),
+        });
+        state.activeSession = updated;
+        renderChat();
+        renderSidebar();
+        if (prevUserText) {
+          el.promptInput.value = prevUserText;
+          autoSizePrompt();
+          el.promptInput.focus();
+        }
+        showToast("Reverted");
+      } catch (_) { showToast("Revert failed"); }
+    });
     row.querySelector('[data-action="retry"]')?.addEventListener("click", () => {
       const msgs = state.activeSession?.messages || [];
       for (let i = msgs.length - 1; i >= 0; i--) {
@@ -1279,29 +1418,42 @@
     });
   }
 
-  function buildTraceLabel(isStreaming, workedMs, stepCount, hasThoughts) {
+  function buildTraceLabel(isStreaming, workedMs, stepCount, hasThoughts, thinkingTokens = 0, activeTool = null) {
     const dur = formatDuration(workedMs);
+    if (isStreaming && activeTool) {
+      const cmd = activeTool.summary ? `: ${String(activeTool.summary).slice(0, 32)}` : "";
+      return `Running ${activeTool.name}${cmd} · ${dur}`;
+    }
     const parts = [];
-    if (isStreaming) parts.push(hasThoughts ? "Thinking" : "Working");
-    else parts.push(hasThoughts ? "Thought" : "Worked");
+    if (isStreaming) parts.push(hasThoughts || thinkingTokens > 0 ? "Thinking" : "Working");
+    else parts.push(hasThoughts || thinkingTokens > 0 ? "Thought" : "Worked");
     if (stepCount > 0) parts.push(`${stepCount} step${stepCount === 1 ? "" : "s"}`);
+    if (thinkingTokens > 0 && !isStreaming) parts.push(`${thinkingTokens} tok`);
     parts.push(dur);
     return parts.join(" · ") + (isStreaming ? "..." : "");
   }
 
-  function renderTraceHtml(toolCalls, thoughts) {
+  function renderTraceHtml(toolCalls, thoughts, thinkingTokens = 0) {
     let html = "";
     if (thoughts && thoughts.trim()) {
       html += `<div class="trace-thought-block">${escapeHtml(thoughts.trim())}</div>`;
+    } else if (thinkingTokens > 0) {
+      html += `<div class="trace-thought-block" style="color:#71717a">Internal reasoning: ${thinkingTokens} thinking tokens (CLI summary mode).</div>`;
     }
     if (Array.isArray(toolCalls) && toolCalls.length > 0) {
       html += '<div class="trace-steps">';
       for (const tc of toolCalls) {
-        const summary = tc.summary || (tc.args && typeof tc.args === "object" ? (tc.args.command || tc.args.path || tc.args.file_path || tc.args.query || "") : "");
+        const summary = tc.summary || (tc.args && typeof tc.args === "object" ? (tc.args.CommandLine || tc.args.command || tc.args.path || tc.args.Path || tc.args.file_path || tc.args.query || "") : "");
+        const isRun = tc.status === "running";
+        const durTxt = tc.durationSec != null ? `${Number(tc.durationSec).toFixed(1)}s` : "";
         html += `<div class="trace-step">
-          <div class="trace-step-head">▸ ${escapeHtml(tc.name || "tool")}</div>
+          <div class="trace-step-head">
+            ${isRun ? '<span class="trace-step-dot"></span>' : '<span class="trace-step-ok">✓</span>'}
+            <span>${escapeHtml(tc.name || "tool")}</span>
+            ${durTxt ? `<span class="trace-step-dur">${escapeHtml(durTxt)}</span>` : ""}
+          </div>
           ${summary ? `<div class="trace-step-cmd">${escapeHtml(String(summary).slice(0, 220))}</div>` : ""}
-          ${tc.result ? `<div class="trace-step-res">${escapeHtml(String(tc.result).slice(0, 260))}</div>` : ""}
+          ${tc.result ? `<div class="trace-step-res">${escapeHtml(String(tc.result).slice(0, 340))}</div>` : ""}
         </div>`;
       }
       html += "</div>";
@@ -1314,7 +1466,9 @@
     if (!st) return;
     const node = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"] [data-role="worked"] span`);
     if (node) {
-      node.textContent = buildTraceLabel(true, Date.now() - st.startedAt, st.toolCalls.length, Boolean(st.thoughts.trim()));
+      const lastTc = st.toolCalls.length > 0 && st.toolCalls[st.toolCalls.length - 1]?.status === "running"
+        ? st.toolCalls[st.toolCalls.length - 1] : null;
+      node.textContent = buildTraceLabel(true, Date.now() - st.startedAt, st.toolCalls.length, Boolean(st.thoughts.trim()), st.thinkingTokens || 0, lastTc);
     }
   }
 
@@ -1336,7 +1490,7 @@
     const trace = msgEl?.querySelector('[data-role="trace"]');
     const btn = msgEl?.querySelector('[data-role="worked"]');
     if (trace) {
-      trace.innerHTML = renderTraceHtml(st.toolCalls, st.thoughts);
+      trace.innerHTML = renderTraceHtml(st.toolCalls, st.thoughts, st.thinkingTokens || 0);
       trace.hidden = false;
     }
     if (btn) {
@@ -1725,6 +1879,8 @@
 
       el.changesSummary.innerHTML = `${escapeHtml(res.branch || "HEAD")} · ${count} file${count === 1 ? "" : "s"} · <span class="diff-add">+${res.insertions}</span> <span class="diff-del">-${res.deletions}</span>`;
       el.gitCommitBar.hidden = count === 0;
+      const revAllBtn = document.getElementById("btn-git-revert-all");
+      if (revAllBtn) revAllBtn.hidden = count === 0;
       el.changesList.innerHTML = "";
       if (count === 0) {
         el.changesList.innerHTML = '<div style="color:#71717a;padding:12px 2px;font-size:13px">Working tree clean.</div>';
@@ -1732,14 +1888,29 @@
         return;
       }
       for (const f of res.files) {
-        const row = document.createElement("button");
-        row.type = "button"; row.className = "file-row";
+        const row = document.createElement("div");
+        row.className = "file-row";
+        row.style.padding = "6px 2px";
         row.innerHTML = `
           <span class="git-status-pill">${escapeHtml(f.status)}</span>
           <span class="file-row-name mono">${escapeHtml(f.path)}</span>
           <span><span class="diff-add">+${f.insertions}</span> <span class="diff-del">-${f.deletions}</span></span>
+          <button type="button" class="git-revert-btn" title="Revert file">↩</button>
         `;
-        row.addEventListener("click", () => loadFileDiff(f.path));
+        row.addEventListener("click", (ev) => {
+          if (ev.target.closest(".git-revert-btn")) return;
+          loadFileDiff(f.path);
+        });
+        row.querySelector(".git-revert-btn").addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          haptic();
+          if (!window.confirm(`Revert changes in ${f.path}?`)) return;
+          try {
+            await api("/api/git/discard", { method: "POST", body: JSON.stringify({ projectId: pid, file: f.path }) });
+            showToast(`Reverted ${f.path}`);
+            refreshGitChanges();
+          } catch (_) { showToast("Revert failed"); }
+        });
         el.changesList.appendChild(row);
       }
     } catch (_) {}
@@ -2393,6 +2564,15 @@
   document.querySelectorAll(".tkey").forEach((b) => b.addEventListener("click", () => sendTerminalKey(b.dataset.seq)));
 
   document.getElementById("btn-refresh-changes").addEventListener("click", refreshGitChanges);
+  document.getElementById("btn-git-revert-all").addEventListener("click", async () => {
+    haptic();
+    if (!window.confirm("Revert all uncommitted changes in this workspace?")) return;
+    try {
+      await api("/api/git/discard", { method: "POST", body: JSON.stringify({ projectId: state.activeProjectId || "", all: true }) });
+      showToast("Reverted all changes");
+      refreshGitChanges();
+    } catch (_) { showToast("Revert failed"); }
+  });
   document.getElementById("btn-refresh-plugins").addEventListener("click", refreshPlugins);
   document.getElementById("btn-files-up").addEventListener("click", () => {
     const parts = (state.currentFilesPath || "").split("/").filter(Boolean);

@@ -74,12 +74,19 @@
 
       <div id="conversation-list" class="conversation-list"></div>
 
-      <div class="sidebar-links">
-        <button id="nav-device" class="flat-link" type="button">Device &amp; Tools</button>
-        <span class="dot-sep">·</span>
-        <button id="nav-automations" class="flat-link" type="button">Automations</button>
-        <span class="dot-sep">·</span>
-        <button id="nav-plugins" class="flat-link" type="button">Plugins</button>
+      <div class="sidebar-nav-list">
+        <button id="nav-device" class="sidebar-nav-item" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <span>Device &amp; Tools</span>
+        </button>
+        <button id="nav-automations" class="sidebar-nav-item" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Automations</span>
+        </button>
+        <button id="nav-plugins" class="sidebar-nav-item" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <span>Plugins &amp; MCP</span>
+        </button>
       </div>
 
       <div class="sidebar-footer">
@@ -198,7 +205,7 @@
               <button type="button" class="effort-opt" data-effort="low">Low</button>
               <button type="button" class="effort-opt" data-effort="medium">Med</button>
               <button type="button" class="effort-opt" data-effort="high">High</button>
-              <button type="button" class="effort-opt" data-effort="max">Max</button>
+              <button type="button" class="effort-opt" data-effort="xhigh">XHigh</button>
             </div>
           </div>
           <div id="model-list" class="model-list"></div>
@@ -321,7 +328,10 @@
       <div id="aux-view-changes" class="aux-view">
         <div class="aux-subbar">
           <span id="changes-summary-text" class="subbar-label">Git</span>
-          <button type="button" id="btn-refresh-changes" class="sub-tab">↻</button>
+          <div class="subbar-pills">
+            <button type="button" id="btn-git-revert-all" class="sub-tab" style="color:#ff6961" hidden>Revert All</button>
+            <button type="button" id="btn-refresh-changes" class="sub-tab">↻</button>
+          </div>
         </div>
         <div id="git-commit-bar" class="git-commit-bar" hidden>
           <input type="text" id="git-commit-msg" placeholder="Commit message..." autocomplete="off">

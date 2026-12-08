@@ -48,7 +48,7 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.2.0"
+VERSION = "3.2.1"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
@@ -658,6 +658,65 @@ def extract_stream_events(raw_line: str) -> List[Dict[str, Any]]:
     ev_type = str(obj.get("type") or obj.get("event") or "").lower()
     msg_obj = obj.get("message") if isinstance(obj.get("message"), dict) else {}
     role = str(obj.get("role") or msg_obj.get("role") or "").lower()
+
+    # Native Antigravity CLI stream-json format: {"event":"step_update","step_update":{...}}
+    if ev_type == "step_update" and isinstance(obj.get("step_update"), dict):
+        su = obj["step_update"]
+        su_conv = su.get("conversation_id") or conv_id
+        step_idx = su.get("step_index")
+        step_type = str(su.get("step_type") or "").lower()
+        step_state = str(su.get("state") or "").upper()
+        dur_sec = su.get("duration_seconds")
+        out_evs: List[Dict[str, Any]] = []
+
+        if step_type == "tool":
+            tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+            tname = str(su.get("tool_name") or tinfo.get("name") or "tool")
+            tparams = tinfo.get("parameters") or tinfo.get("args") or tinfo.get("input") or {}
+            tsum = _summarize_tool_args(tparams)
+            if step_state == "DONE" or "output" in tinfo:
+                tout = str(tinfo.get("output") or "").strip()[:500]
+                out_evs.append({
+                    "kind": "tool_result",
+                    "stepIndex": step_idx,
+                    "toolName": tname,
+                    "toolSummary": tsum,
+                    "text": tout,
+                    "durationSec": dur_sec,
+                    "conversationId": su_conv,
+                })
+            else:
+                out_evs.append({
+                    "kind": "tool_call",
+                    "stepIndex": step_idx,
+                    "toolName": tname,
+                    "toolArgs": tparams,
+                    "toolSummary": tsum,
+                    "conversationId": su_conv,
+                })
+            return out_evs
+
+        if step_type == "agent_response":
+            t_delta = su.get("thinking_delta") or su.get("thought_delta") or su.get("thinking") or su.get("thought") or ""
+            if isinstance(t_delta, str) and t_delta:
+                out_evs.append({"kind": "thought", "text": t_delta, "conversationId": su_conv})
+            txt_delta = su.get("text_delta") or ""
+            if isinstance(txt_delta, str) and txt_delta:
+                out_evs.append({"kind": "delta", "text": txt_delta, "conversationId": su_conv})
+            usage = su.get("usage") if isinstance(su.get("usage"), dict) else None
+            if step_state == "DONE" and usage:
+                out_evs.append({
+                    "kind": "usage",
+                    "stepIndex": step_idx,
+                    "durationSec": dur_sec,
+                    "usage": usage,
+                    "conversationId": su_conv,
+                })
+            return out_evs
+
+        if su_conv:
+            return [{"kind": "meta", "conversationId": su_conv}]
+        return []
 
     if role == "user" or ev_type in ("user", "user_message"):
         tr_events = [e for e in _extract_block_events(msg_obj.get("content") or obj.get("content"), conv_id) if e["kind"] == "tool_result"]
@@ -1610,9 +1669,11 @@ class BridgeServer:
         tool_calls: List[Dict[str, Any]] = []
         stderr_lines: List[str] = []
         final_result_text = ""
+        total_thinking_tokens = 0
+        total_output_tokens = 0
 
         async def _execute(cmd: List[str]) -> int:
-            nonlocal final_result_text
+            nonlocal final_result_text, total_thinking_tokens, total_output_tokens
             env = build_env()
             print(f"[agy-bridge] exec: {cmd[:4]} ... (cwd={cwd})", flush=True)
             proc = await asyncio.create_subprocess_exec(
@@ -1669,10 +1730,13 @@ class BridgeServer:
                             )
                         elif kind == "tool_call":
                             tc = {
+                                "stepIndex": ev.get("stepIndex"),
                                 "name": ev.get("toolName", "tool"),
                                 "summary": ev.get("toolSummary", ""),
                                 "args": ev.get("toolArgs", {}),
                                 "result": "",
+                                "status": "running",
+                                "durationSec": None,
                             }
                             tool_calls.append(tc)
                             await self.broadcast_chat(
@@ -1685,17 +1749,60 @@ class BridgeServer:
                             )
                         elif kind == "tool_result":
                             res_txt = str(ev.get("text", "")).strip()
-                            if tool_calls and res_txt:
-                                tool_calls[-1]["result"] = res_txt[:360]
+                            s_idx = ev.get("stepIndex")
+                            dur_s = ev.get("durationSec")
+                            matched = None
+                            if s_idx is not None:
+                                for prev_tc in reversed(tool_calls):
+                                    if prev_tc.get("stepIndex") == s_idx:
+                                        matched = prev_tc
+                                        break
+                            if matched is None and tool_calls:
+                                matched = tool_calls[-1]
+                            if matched is None:
+                                matched = {
+                                    "stepIndex": s_idx,
+                                    "name": ev.get("toolName", "tool"),
+                                    "summary": ev.get("toolSummary", ""),
+                                    "args": {},
+                                    "result": res_txt[:500],
+                                    "status": "done",
+                                    "durationSec": dur_s,
+                                }
+                                tool_calls.append(matched)
+                            else:
+                                matched["result"] = res_txt[:500]
+                                matched["status"] = "done"
+                                if dur_s is not None:
+                                    matched["durationSec"] = dur_s
                             await self.broadcast_chat(
                                 {
                                     "type": "tool_result",
                                     "sessionId": session_id,
                                     "assistantId": assistant_id,
+                                    "stepIndex": s_idx,
                                     "toolName": ev.get("toolName", ""),
-                                    "text": res_txt[:360],
+                                    "toolSummary": ev.get("toolSummary", ""),
+                                    "durationSec": dur_s,
+                                    "text": res_txt[:500],
                                 }
                             )
+                        elif kind == "usage":
+                            u = ev.get("usage") or {}
+                            t_tok = int(u.get("thinking_tokens") or 0)
+                            o_tok = int(u.get("output_tokens") or 0)
+                            total_thinking_tokens += t_tok
+                            total_output_tokens += o_tok
+                            if t_tok > 0:
+                                await self.broadcast_chat(
+                                    {
+                                        "type": "thinking_stats",
+                                        "sessionId": session_id,
+                                        "assistantId": assistant_id,
+                                        "thinkingTokens": total_thinking_tokens,
+                                        "durationSec": ev.get("durationSec"),
+                                    }
+                                )
                         elif kind == "result" and ev.get("text"):
                             final_result_text = ev["text"]
                         elif kind == "error" and ev.get("text"):
@@ -1754,6 +1861,7 @@ class BridgeServer:
                 "text": full_text,
                 "thoughts": "".join(thought_parts).strip(),
                 "toolCalls": tool_calls,
+                "thinkingTokens": total_thinking_tokens,
                 "workedMs": worked_ms,
                 "modelUsed": cfg.get("model") or "",
                 "diffSummary": diff_badge,
@@ -2252,10 +2360,17 @@ class BridgeServer:
         if method == "POST" and path == "/api/git/discard":
             cwd = self._get_cwd_for_project(str(payload.get("projectId", "")))
             file_arg = str(payload.get("file", "")).strip()
+            discard_all = bool(payload.get("all", False))
+            if discard_all:
+                rc, out, err = await run_quick_cmd(["git", "checkout", "--", "."], cwd=cwd, timeout=12)
+                await self._send_json(writer, 200 if rc == 0 else 400, {"ok": rc == 0, "output": out or err})
+                return
             if not file_arg:
                 await self._send_json(writer, 400, {"error": "file required"})
                 return
             rc, out, err = await run_quick_cmd(["git", "checkout", "--", file_arg], cwd=cwd, timeout=10)
+            if rc != 0:
+                rc, out, err = await run_quick_cmd(["git", "clean", "-fd", "--", file_arg], cwd=cwd, timeout=10)
             await self._send_json(writer, 200 if rc == 0 else 400, {"ok": rc == 0, "output": out or err})
             return
 
@@ -2332,6 +2447,35 @@ class BridgeServer:
         if method == "POST" and m_cancel:
             cancelled = await self.cancel_chat_turn(m_cancel.group(1))
             await self._send_json(writer, 200, {"cancelled": cancelled})
+            return
+
+        m_revert = re.match(r"^/api/sessions/([^/]+)/revert$", path)
+        if method == "POST" and m_revert:
+            sid = m_revert.group(1)
+            msg_id = str(payload.get("messageId", "")).strip()
+            sess = self.store.get_session(sid)
+            if not sess:
+                await self._send_json(writer, 404, {"error": "Session not found"})
+                return
+            await self.cancel_chat_turn(sid)
+            msgs = sess.get("messages", [])
+            cut_idx = -1
+            for idx, m in enumerate(msgs):
+                if m.get("id") == msg_id:
+                    cut_idx = idx
+                    break
+            if cut_idx < 0:
+                await self._send_json(writer, 404, {"error": "Message not found"})
+                return
+            # If reverting an assistant message whose preceding message is its user prompt, cut before the user prompt too
+            if msgs[cut_idx].get("role") == "assistant" and cut_idx > 0 and msgs[cut_idx - 1].get("role") == "user":
+                cut_idx -= 1
+            sess["messages"] = msgs[:cut_idx]
+            sess["conversationId"] = ""
+            sess["status"] = "idle"
+            sess["updatedAt"] = now_ms()
+            self.store.save()
+            await self._send_json(writer, 200, sess)
             return
 
         if method == "GET" and path == "/api/fs/list":

@@ -11,8 +11,8 @@ android {
         applicationId = "com.agyremote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "3.2.0"
+        versionCode = 12
+        versionName = "3.2.1"
     }
 
     buildTypes {
