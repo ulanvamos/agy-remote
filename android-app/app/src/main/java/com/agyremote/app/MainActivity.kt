@@ -372,6 +372,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openTermuxApiDownloadPage() {
+            openExternalUrl("https://github.com/termux/termux-api/releases/latest")
+        }
+
+        @JavascriptInterface
+        fun isTermuxApiInstalled(): Boolean {
+            return try {
+                packageManager.getPackageInfo("com.termux.api", 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun openExternalUrl(url: String) {
             val trimmed = url.trim()
             if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return

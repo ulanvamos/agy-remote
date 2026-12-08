@@ -75,9 +75,11 @@
       <div id="conversation-list" class="conversation-list"></div>
 
       <div class="sidebar-links">
+        <button id="nav-device" class="flat-link" type="button">Device &amp; Tools</button>
+        <span class="dot-sep">·</span>
         <button id="nav-automations" class="flat-link" type="button">Automations</button>
         <span class="dot-sep">·</span>
-        <button id="nav-plugins" class="flat-link" type="button">Plugins &amp; MCP</button>
+        <button id="nav-plugins" class="flat-link" type="button">Plugins</button>
       </div>
 
       <div class="sidebar-footer">
@@ -186,20 +188,20 @@
         <div id="model-popover" class="popover-menu model-popover" hidden>
           <div class="sheet-handle" aria-hidden="true"></div>
           <div class="popover-head-row">
-            <span class="popover-head">Model &amp; Effort</span>
+            <span class="popover-head">Model</span>
             <button type="button" id="btn-refresh-models" class="mini-link-btn">Refresh</button>
           </div>
-          <div class="effort-segment" role="radiogroup" aria-label="Effort">
-            <button type="button" class="effort-opt" data-effort="">Auto</button>
-            <button type="button" class="effort-opt" data-effort="low">Low</button>
-            <button type="button" class="effort-opt" data-effort="medium">Medium</button>
-            <button type="button" class="effort-opt" data-effort="high">High</button>
+          <div class="effort-row">
+            <span class="effort-label">Reasoning</span>
+            <div class="effort-segment" role="radiogroup" aria-label="Reasoning effort">
+              <button type="button" class="effort-opt" data-effort="">Auto</button>
+              <button type="button" class="effort-opt" data-effort="low">Low</button>
+              <button type="button" class="effort-opt" data-effort="medium">Med</button>
+              <button type="button" class="effort-opt" data-effort="high">High</button>
+              <button type="button" class="effort-opt" data-effort="max">Max</button>
+            </div>
           </div>
           <div id="model-list" class="model-list"></div>
-          <div class="custom-model-row">
-            <input type="text" id="custom-model-input" placeholder="Custom model ID..." autocomplete="off">
-            <button type="button" id="btn-apply-custom-model" class="mini-apply-btn">Set</button>
-          </div>
         </div>
 
         <div id="mode-popover" class="popover-menu composer-popover-right" hidden>
@@ -418,6 +420,7 @@
         <div class="settings-action-row">
           <button type="button" id="btn-termux-start" class="primary-btn">Start</button>
           <button type="button" id="btn-termux-autoinstall" class="ghost-btn">Update</button>
+          <button type="button" id="btn-open-device" class="ghost-btn">Device &amp; Tools</button>
           <button type="button" id="btn-open-wizard" class="ghost-btn">Setup</button>
           <button type="button" id="btn-termux-stop" class="ghost-btn">Stop</button>
           <button type="button" id="btn-termux-open" class="ghost-btn">Termux</button>
@@ -606,6 +609,91 @@
       <div class="dialog-footer">
         <button type="button" id="btn-auth-skip" class="ghost-btn">Later</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- DEVICE & TOOLS DIALOG -->
+  <dialog id="device-dialog" class="clean-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Device &amp; Tools</h2>
+        <button type="button" class="flat-icon-btn" data-close-dialog="device-dialog">✕</button>
+      </div>
+      <div class="dialog-body">
+        <div id="device-job-banner" class="job-banner" hidden>
+          <span class="mini-spinner"></span>
+          <div class="job-banner-info">
+            <div id="device-job-title" class="job-banner-title">Installing...</div>
+            <div id="device-job-line" class="job-banner-line mono"></div>
+          </div>
+        </div>
+
+        <div class="device-section-title">Agent Permissions</div>
+        <label class="toggle-row">
+          <span>Access files outside workspace</span>
+          <input type="checkbox" id="cfg-allow-non-ws">
+        </label>
+        <label class="toggle-row">
+          <span>Use G1 AI Credits when quota runs out</span>
+          <input type="checkbox" id="cfg-use-g1-credits">
+        </label>
+
+        <div class="hairline"></div>
+        <div class="device-section-title">Phone Storage &amp; API</div>
+        <div class="tool-row">
+          <div class="tool-row-info">
+            <div class="tool-row-name">Shared Storage (/sdcard)</div>
+            <div id="dev-storage-sub" class="tool-row-sub">Checking...</div>
+          </div>
+          <button type="button" id="btn-dev-storage" class="primary-btn wiz-action">Grant</button>
+        </div>
+        <div class="tool-row">
+          <div class="tool-row-info">
+            <div class="tool-row-name">Termux:API (Clipboard, Camera, Battery)</div>
+            <div id="dev-api-sub" class="tool-row-sub">Checking...</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button type="button" id="btn-dev-api-pkg" class="primary-btn wiz-action" hidden>Install pkg</button>
+            <button type="button" id="btn-dev-api-app" class="ghost-btn wiz-action" hidden>Get App</button>
+          </div>
+        </div>
+
+        <div class="hairline"></div>
+        <div class="device-section-head">
+          <span class="device-section-title">Coding Toolchains</span>
+          <button type="button" id="btn-dev-install-essentials" class="mini-link-btn">Install Essentials</button>
+        </div>
+        <div id="dev-tools-list" class="flat-list" style="max-height:260px"></div>
+
+        <div class="hairline"></div>
+        <div class="device-section-head">
+          <span class="device-section-title">Account Quota &amp; Usage</span>
+          <button type="button" id="btn-dev-refresh-usage" class="mini-link-btn">Refresh</button>
+        </div>
+        <pre id="dev-usage-box" class="usage-box">Tap Refresh to check usage.</pre>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" id="btn-dev-refresh" class="ghost-btn">Refresh</button>
+        <div class="spacer"></div>
+        <button type="button" class="primary-btn" data-close-dialog="device-dialog">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- RICH FILE & DOCUMENT PREVIEW DIALOG -->
+  <dialog id="preview-dialog" class="clean-dialog preview-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <div class="preview-head-info">
+          <h2 id="preview-title">Preview</h2>
+          <span id="preview-meta" class="preview-meta"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <button type="button" id="btn-preview-external" class="ghost-btn wiz-action">Open</button>
+          <button type="button" class="flat-icon-btn" data-close-dialog="preview-dialog">✕</button>
+        </div>
+      </div>
+      <div id="preview-body" class="dialog-body preview-body"></div>
     </div>
   </dialog>
 

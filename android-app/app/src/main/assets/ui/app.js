@@ -20,7 +20,7 @@
     yolo: "YOLO",
   };
 
-  const EFFORT_LABELS = { "": "", low: "Low", medium: "Medium", high: "High" };
+  const EFFORT_LABELS = { "": "", low: "Low", medium: "Med", high: "High", max: "Max" };
 
   const SLASH_COMMANDS = [
     { cmd: "/plan ", desc: "Create a step-by-step plan first" },
@@ -128,6 +128,8 @@
     automationsDialog: document.getElementById("automations-dialog"),
     wizardDialog: document.getElementById("wizard-dialog"),
     authDialog: document.getElementById("auth-dialog"),
+    deviceDialog: document.getElementById("device-dialog"),
+    previewDialog: document.getElementById("preview-dialog"),
   };
 
   function nativeBridge() { return window.AndroidBridge || null; }
@@ -711,6 +713,12 @@
         st.toolCalls.push(ev.tool);
         if (state.activeSessionId === sid) updateStreamingTraceUI(sid);
       }
+    } else if (ev.type === "tool_result") {
+      const st = state.streaming[sid];
+      if (st && st.toolCalls.length > 0 && ev.text) {
+        st.toolCalls[st.toolCalls.length - 1].result = ev.text;
+        if (state.activeSessionId === sid) updateStreamingTraceUI(sid);
+      }
     } else if (ev.type === "turn_done") {
       const st = state.streaming[sid];
       if (st?.timer) clearInterval(st.timer);
@@ -741,7 +749,42 @@
   // Model, Effort & Mode Picker
   // -------------------------------------------------------------------------
 
-  function prettifyModel(id) { return id ? id.replace(/^models\//, "") : "Default Model"; }
+  function formatModelDisplay(id, rawLabel = "") {
+    if (!id) return "Auto (CLI Default)";
+    const clean = id.replace(/^models\//i, "").trim();
+    if (rawLabel && rawLabel !== id && rawLabel !== clean && !/^[a-z0-9._-]+$/.test(rawLabel)) {
+      return rawLabel;
+    }
+    const tokens = clean.split(/[-_]+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      const low = t.toLowerCase();
+      if (low === "preview" || low === "exp" || /^\d{8}$/.test(t)) continue;
+      if (low === "gpt") { out.push("GPT"); continue; }
+      if (low === "o1" || low === "o3" || low === "o4") { out.push(t); continue; }
+      if (/^\d+$/.test(t) && out.length > 0 && /^\d+$/.test(out[out.length - 1])) {
+        out[out.length - 1] += "." + t;
+        continue;
+      }
+      out.push(t.charAt(0).toUpperCase() + t.slice(1));
+    }
+    return out.join(" ") || clean;
+  }
+
+  function detectModelProvider(id) {
+    const low = String(id || "").toLowerCase();
+    if (low.includes("gemini") || low.includes("gemma")) return "Google Gemini";
+    if (low.includes("claude")) return "Anthropic Claude";
+    if (low.includes("gpt") || /^o[134]\b/.test(low) || low.includes("codex")) return "OpenAI";
+    return "Other";
+  }
+
+  function prettifyModel(id) {
+    if (!id) return "Auto";
+    const found = state.models.find((m) => m.id === id);
+    return formatModelDisplay(id, found?.label || "");
+  }
 
   function updateComposerControls() {
     el.composerModelLabel.textContent = prettifyModel(state.config.model);
@@ -771,30 +814,63 @@
         state.authSignedIn = true;
         renderAuthUI();
       }
+      updateComposerControls();
       renderModelList();
-      if (showNotice) showToast(`${state.models.length} models loaded`);
+      if (showNotice) showToast(state.models.length ? `${state.models.length} models loaded` : "Sign in to load models");
     } catch (_) { renderModelList(); }
   }
 
   function renderModelList() {
-    const items = [
-      { id: "", label: "Default (CLI Default)", description: "Uses active CLI model" },
-      ...state.models,
-    ];
+    const activeId = state.config.model || "";
     el.modelList.innerHTML = "";
-    for (const m of items) {
+
+    const addRow = (id, name, sub) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "popover-item" + ((state.config.model || "") === m.id ? " is-selected" : "");
+      btn.className = "model-row" + (activeId === id ? " is-selected" : "");
       btn.innerHTML = `
-        <span>
-          <strong>${escapeHtml(m.label || m.id)}</strong>
-          ${m.description ? `<small>${escapeHtml(m.description)}</small>` : ""}
+        <span class="model-row-main">
+          <span class="model-row-name">${escapeHtml(name)}</span>
+          ${sub ? `<span class="model-row-sub">${escapeHtml(sub)}</span>` : ""}
         </span>
-        ${(state.config.model || "") === m.id ? '<span style="color:#0a84ff">✓</span>' : ""}
+        ${activeId === id ? '<span class="model-check">✓</span>' : ""}
       `;
-      btn.addEventListener("click", () => selectModel(m.id));
+      btn.addEventListener("click", () => selectModel(id));
       el.modelList.appendChild(btn);
+    };
+
+    addRow("", "Auto", "Uses active Antigravity CLI default");
+
+    if (state.models.length === 0) {
+      const hint = document.createElement("div");
+      hint.className = "model-empty-hint";
+      hint.textContent = state.authSignedIn === false
+        ? "Sign in with Google to view available models."
+        : "No models returned yet. Tap Refresh.";
+      el.modelList.appendChild(hint);
+      return;
+    }
+
+    const order = ["Google Gemini", "Anthropic Claude", "OpenAI", "Other"];
+    const groups = new Map();
+    for (const m of state.models) {
+      const g = detectModelProvider(m.id);
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+
+    for (const gName of order) {
+      const list = groups.get(gName);
+      if (!list || list.length === 0) continue;
+      const lbl = document.createElement("div");
+      lbl.className = "model-group-label";
+      lbl.textContent = gName;
+      el.modelList.appendChild(lbl);
+      for (const m of list) {
+        const display = formatModelDisplay(m.id, m.label);
+        const sub = m.description || (display !== m.id ? m.id : "");
+        addRow(m.id, display, sub);
+      }
     }
   }
 
@@ -922,10 +998,14 @@
 
   function renderInline(text) {
     let out = escapeHtml(text);
+    out = out.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const enc = encodeURIComponent(url);
+      return `<button type="button" class="inline-file-link" data-preview-file="${enc}">📄 ${label}</button>`;
+    });
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#0a84ff">$1</a>');
     out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#0a84ff">$1</a>');
     return out;
   }
 
@@ -1104,10 +1184,10 @@
     }
 
     row.classList.add("msg-assistant");
-    const hasTrace = Boolean((m.thoughts && m.thoughts.trim()) || (m.toolCalls && m.toolCalls.length));
-    const thoughtLabel = isStreaming
-      ? `Working for ${formatDuration(m.workedMs)}...`
-      : `Worked for ${formatDuration(m.workedMs)}`;
+    const stepCount = Array.isArray(m.toolCalls) ? m.toolCalls.length : 0;
+    const hasThoughts = Boolean(m.thoughts && m.thoughts.trim());
+    const hasTrace = hasThoughts || stepCount > 0;
+    const traceSummary = buildTraceLabel(isStreaming, m.workedMs, stepCount, hasThoughts);
 
     const diffBarHtml = m.diffSummary && m.diffSummary.filesChanged > 0
       ? `<div class="diff-inline-row">
@@ -1119,8 +1199,9 @@
       : "";
 
     row.innerHTML = `
-      <button type="button" class="thought-toggle" data-role="worked">
-        <span>${thoughtLabel}${hasTrace ? " ›" : ""}</span>
+      <button type="button" class="thought-toggle${hasTrace && isStreaming ? " is-open" : ""}" data-role="worked">
+        <span>${traceSummary}</span>
+        ${hasTrace ? '<span class="thought-chev">›</span>' : ""}
       </button>
       <div class="trace-drawer" data-role="trace" ${hasTrace && isStreaming ? "" : "hidden"}>
         ${renderTraceHtml(m.toolCalls, m.thoughts)}
@@ -1143,19 +1224,13 @@
 
     const workedBtn = row.querySelector('[data-role="worked"]');
     const traceEl = row.querySelector('[data-role="trace"]');
-    if (hasTrace) workedBtn.addEventListener("click", () => { traceEl.hidden = !traceEl.hidden; });
+    workedBtn.addEventListener("click", () => {
+      if (!traceEl.innerHTML.trim()) return;
+      traceEl.hidden = !traceEl.hidden;
+      workedBtn.classList.toggle("is-open", !traceEl.hidden);
+    });
 
-    row.querySelectorAll("[data-copy-code]").forEach((b) => {
-      b.addEventListener("click", () => copyText(decodeURIComponent(b.dataset.copyCode)));
-    });
-    row.querySelectorAll("[data-run-code]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const cmd = decodeURIComponent(b.dataset.runCode).trim();
-        openAuxPane("terminal");
-        setTimeout(() => sendTerminalKey(cmd + "\r"), 350);
-        showToast("Sent to Terminal");
-      });
-    });
+    bindMessageBodyActions(row);
 
     row.querySelector("[data-open-review]")?.addEventListener("click", () => openAuxPane("changes"));
     row.querySelector('[data-action="copy"]')?.addEventListener("click", () => copyText(m.text || ""));
@@ -1187,12 +1262,50 @@
     return row;
   }
 
+  function bindMessageBodyActions(container) {
+    container.querySelectorAll("[data-copy-code]").forEach((b) => {
+      b.addEventListener("click", () => copyText(decodeURIComponent(b.dataset.copyCode)));
+    });
+    container.querySelectorAll("[data-run-code]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const cmd = decodeURIComponent(b.dataset.runCode).trim();
+        openAuxPane("terminal");
+        setTimeout(() => sendTerminalKey(cmd + "\r"), 350);
+        showToast("Sent to Terminal");
+      });
+    });
+    container.querySelectorAll("[data-preview-file]").forEach((b) => {
+      b.addEventListener("click", () => openRichFilePreview(decodeURIComponent(b.dataset.previewFile)));
+    });
+  }
+
+  function buildTraceLabel(isStreaming, workedMs, stepCount, hasThoughts) {
+    const dur = formatDuration(workedMs);
+    const parts = [];
+    if (isStreaming) parts.push(hasThoughts ? "Thinking" : "Working");
+    else parts.push(hasThoughts ? "Thought" : "Worked");
+    if (stepCount > 0) parts.push(`${stepCount} step${stepCount === 1 ? "" : "s"}`);
+    parts.push(dur);
+    return parts.join(" · ") + (isStreaming ? "..." : "");
+  }
+
   function renderTraceHtml(toolCalls, thoughts) {
     let html = "";
-    if (Array.isArray(toolCalls)) {
-      for (const tc of toolCalls) html += `<div class="trace-tool">${escapeHtml(tc.name || "tool")}</div>`;
+    if (thoughts && thoughts.trim()) {
+      html += `<div class="trace-thought-block">${escapeHtml(thoughts.trim())}</div>`;
     }
-    if (thoughts) html += `<div class="trace-thought">${escapeHtml(thoughts)}</div>`;
+    if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+      html += '<div class="trace-steps">';
+      for (const tc of toolCalls) {
+        const summary = tc.summary || (tc.args && typeof tc.args === "object" ? (tc.args.command || tc.args.path || tc.args.file_path || tc.args.query || "") : "");
+        html += `<div class="trace-step">
+          <div class="trace-step-head">▸ ${escapeHtml(tc.name || "tool")}</div>
+          ${summary ? `<div class="trace-step-cmd">${escapeHtml(String(summary).slice(0, 220))}</div>` : ""}
+          ${tc.result ? `<div class="trace-step-res">${escapeHtml(String(tc.result).slice(0, 260))}</div>` : ""}
+        </div>`;
+      }
+      html += "</div>";
+    }
     return html;
   }
 
@@ -1200,7 +1313,9 @@
     const st = state.streaming[sid];
     if (!st) return;
     const node = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"] [data-role="worked"] span`);
-    if (node) node.textContent = `Working for ${formatDuration(Date.now() - st.startedAt)}...`;
+    if (node) {
+      node.textContent = buildTraceLabel(true, Date.now() - st.startedAt, st.toolCalls.length, Boolean(st.thoughts.trim()));
+    }
   }
 
   function updateStreamingBodyUI(sid) {
@@ -1209,6 +1324,7 @@
     const body = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"] [data-role="body"]`);
     if (body) {
       body.innerHTML = renderMarkdown(st.text);
+      bindMessageBodyActions(body);
       el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
     }
   }
@@ -1216,8 +1332,20 @@
   function updateStreamingTraceUI(sid) {
     const st = state.streaming[sid];
     if (!st) return;
-    const trace = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"] [data-role="trace"]`);
-    if (trace) { trace.innerHTML = renderTraceHtml(st.toolCalls, st.thoughts); trace.hidden = false; }
+    const msgEl = el.chatMessages.querySelector(`[data-msg-id="${st.assistantId}"]`);
+    const trace = msgEl?.querySelector('[data-role="trace"]');
+    const btn = msgEl?.querySelector('[data-role="worked"]');
+    if (trace) {
+      trace.innerHTML = renderTraceHtml(st.toolCalls, st.thoughts);
+      trace.hidden = false;
+    }
+    if (btn) {
+      btn.classList.add("is-open");
+      if (!btn.querySelector(".thought-chev")) {
+        btn.insertAdjacentHTML("beforeend", '<span class="thought-chev">›</span>');
+      }
+      updateStreamingTimerUI(sid);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1661,15 +1789,211 @@
     } catch (e) { el.filesList.innerHTML = `<div style="color:#ff453a;padding:10px 2px">${escapeHtml(e.message)}</div>`; }
   }
 
+  function formatBytes(bytes) {
+    if (!bytes) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  let currentPreviewRawUrl = "";
+
+  async function openRichFilePreview(filePath) {
+    haptic();
+    const titleEl = document.getElementById("preview-title");
+    const metaEl = document.getElementById("preview-meta");
+    const bodyEl = document.getElementById("preview-body");
+    const extBtn = document.getElementById("btn-preview-external");
+    const cleanName = decodeURIComponent(String(filePath || "").split("/").pop() || "Preview");
+    titleEl.textContent = cleanName;
+    metaEl.textContent = "Loading...";
+    bodyEl.innerHTML = '<div style="color:#8e8e93;padding:24px 0;text-align:center">Loading preview...</div>';
+    currentPreviewRawUrl = "";
+    extBtn.hidden = true;
+    if (!el.previewDialog.open) el.previewDialog.showModal();
+
+    try {
+      const res = await api(`/api/fs/preview?path=${encodeURIComponent(filePath)}`);
+      titleEl.textContent = res.name || cleanName;
+      const metaParts = [formatBytes(res.size)];
+      if (res.kind === "docx" && res.imageCount) metaParts.push(`${res.imageCount} image${res.imageCount > 1 ? "s" : ""}`);
+      metaEl.textContent = metaParts.filter(Boolean).join(" · ");
+
+      if (res.rawUrl) {
+        const tok = state.settings.token ? `&token=${encodeURIComponent(state.settings.token)}` : "";
+        currentPreviewRawUrl = apiBase() + res.rawUrl + tok;
+        extBtn.hidden = false;
+      }
+
+      if (res.kind === "docx") {
+        bodyEl.innerHTML = `<div class="docx-view">${res.html || ""}</div>`;
+      } else if (res.kind === "image") {
+        bodyEl.innerHTML = `<div class="preview-img-wrap"><img src="${escapeHtml(currentPreviewRawUrl)}" alt="${escapeHtml(res.name || "")}"></div>`;
+      } else if (res.kind === "markdown") {
+        bodyEl.innerHTML = `<div class="agent-body">${renderMarkdown(res.content || "")}</div>`;
+        bindMessageBodyActions(bodyEl);
+      } else if (res.kind === "html") {
+        bodyEl.innerHTML = `<iframe class="preview-iframe" sandbox="allow-same-origin" src="${escapeHtml(currentPreviewRawUrl)}"></iframe>`;
+      } else if (res.kind === "pdf") {
+        bodyEl.innerHTML = `<div style="text-align:center;padding:24px 0;color:#a1a1aa">
+          <p style="margin:0 0 14px">PDF document (${escapeHtml(formatBytes(res.size))})</p>
+          <button type="button" class="primary-btn" id="btn-open-pdf-ext">Open PDF</button>
+        </div>`;
+        bodyEl.querySelector("#btn-open-pdf-ext")?.addEventListener("click", () => openExternal(currentPreviewRawUrl));
+      } else if (res.kind === "binary") {
+        bodyEl.innerHTML = `<div style="text-align:center;padding:24px 0;color:#a1a1aa">
+          <p style="margin:0 0 14px">Binary file (${escapeHtml(formatBytes(res.size))})</p>
+          <button type="button" class="primary-btn" id="btn-open-bin-ext">Download / Open</button>
+        </div>`;
+        bodyEl.querySelector("#btn-open-bin-ext")?.addEventListener("click", () => openExternal(currentPreviewRawUrl));
+      } else {
+        bodyEl.innerHTML = `<pre class="preview-code">${escapeHtml(res.content || "")}</pre>`;
+      }
+    } catch (e) {
+      metaEl.textContent = "Error";
+      bodyEl.innerHTML = `<div style="color:#ff6961;padding:12px 0">${escapeHtml(e.message || "Could not preview file")}</div>`;
+    }
+  }
+
   async function previewWorkspaceFile(filePath) {
+    if (/\.(docx|png|jpe?g|gif|webp|svg|bmp|pdf|html?|md|markdown)$/i.test(filePath)) {
+      openRichFilePreview(filePath);
+      return;
+    }
     state.previewFilePath = filePath;
     el.filePreviewBox.hidden = false;
     el.filePreviewName.textContent = filePath.split("/").pop();
     el.filePreviewCode.textContent = "Loading...";
     try {
-      const res = await api(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
+      const res = await api(`/api/fs/preview?path=${encodeURIComponent(filePath)}`);
+      if (res.kind === "binary") {
+        el.filePreviewBox.hidden = true;
+        openRichFilePreview(filePath);
+        return;
+      }
       el.filePreviewCode.textContent = res.content || "";
     } catch (e) { el.filePreviewCode.textContent = e.message; }
+  }
+
+  // -------------------------------------------------------------------------
+  // Device & Tools Dialog (Storage, Toolchains, Termux:API, Permissions, Usage)
+  // -------------------------------------------------------------------------
+
+  let deviceJobPollTimer = null;
+
+  function openDeviceDialog() {
+    if (!el.deviceDialog.open) el.deviceDialog.showModal();
+    refreshDeviceCapabilities();
+  }
+
+  async function refreshDeviceCapabilities() {
+    if (!state.connected) {
+      showToast("Service not connected");
+      return;
+    }
+    let apiAppParam = "";
+    try {
+      if (nativeBridge()?.isTermuxApiInstalled) {
+        apiAppParam = `?termuxApiApp=${nativeBridge().isTermuxApiInstalled() ? "1" : "0"}`;
+      }
+    } catch (_) {}
+
+    try {
+      const caps = await api(`/api/device/capabilities${apiAppParam}`);
+      document.getElementById("cfg-allow-non-ws").checked = Boolean(caps.agentSettings?.allowNonWorkspaceAccess);
+      document.getElementById("cfg-use-g1-credits").checked = Boolean(caps.agentSettings?.useG1Credits);
+
+      const stGranted = Boolean(caps.storage?.granted);
+      document.getElementById("dev-storage-sub").textContent = stGranted
+        ? "Granted (~/storage/shared)"
+        : "Not granted — tap Grant to access Downloads & Photos";
+      document.getElementById("btn-dev-storage").hidden = stGranted;
+
+      const pkgOk = Boolean(caps.termuxApi?.package);
+      const appOk = caps.termuxApi?.app !== false;
+      document.getElementById("dev-api-sub").textContent = pkgOk && appOk
+        ? "Ready"
+        : !pkgOk && !appOk
+          ? "Install both package and Termux:API app"
+          : !pkgOk
+            ? "Install termux-api package"
+            : "Install Termux:API companion app";
+      document.getElementById("btn-dev-api-pkg").hidden = pkgOk;
+      document.getElementById("btn-dev-api-app").hidden = appOk;
+
+      const list = document.getElementById("dev-tools-list");
+      list.innerHTML = "";
+      for (const t of (caps.tools || []).filter((x) => x.id !== "termux-api")) {
+        const row = document.createElement("div");
+        row.className = "tool-row";
+        row.innerHTML = `
+          <div class="tool-row-info">
+            <div class="tool-row-name">${escapeHtml(t.label)}</div>
+          </div>
+          ${t.installed
+            ? '<span class="tool-badge-ok">Installed</span>'
+            : `<button type="button" class="ghost-btn wiz-action" data-install-tool="${escapeHtml(t.id)}">Install</button>`}
+        `;
+        row.querySelector("[data-install-tool]")?.addEventListener("click", () => startDeviceInstall([t.id]));
+        list.appendChild(row);
+      }
+
+      if (Array.isArray(caps.jobs) && caps.jobs.length > 0) {
+        pollDeviceJob(caps.jobs[0].id);
+      }
+    } catch (e) {
+      showToast("Update background service first");
+    }
+  }
+
+  async function startDeviceInstall(ids) {
+    haptic();
+    try {
+      const res = await api("/api/device/install", { method: "POST", body: JSON.stringify({ ids }) });
+      if (res.jobId) {
+        showToast(`Installing ${res.title}...`);
+        pollDeviceJob(res.jobId);
+      }
+    } catch (e) {
+      showToast("Could not start install");
+    }
+  }
+
+  function pollDeviceJob(jobId) {
+    const banner = document.getElementById("device-job-banner");
+    const titleEl = document.getElementById("device-job-title");
+    const lineEl = document.getElementById("device-job-line");
+    banner.hidden = false;
+    clearInterval(deviceJobPollTimer);
+    const tick = async () => {
+      try {
+        const j = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        titleEl.textContent = j.status === "running" ? `Installing ${j.title}...` : `${j.title}: ${j.status}`;
+        lineEl.textContent = j.lastLine || "";
+        if (j.status !== "running") {
+          clearInterval(deviceJobPollTimer);
+          setTimeout(() => { banner.hidden = true; }, 2200);
+          showToast(j.status === "done" ? "Installed" : "Install failed");
+          refreshDeviceCapabilities();
+        }
+      } catch (_) {
+        clearInterval(deviceJobPollTimer);
+        banner.hidden = true;
+      }
+    };
+    tick();
+    deviceJobPollTimer = setInterval(tick, 1800);
+  }
+
+  async function refreshAccountUsage() {
+    const box = document.getElementById("dev-usage-box");
+    box.textContent = "Checking usage...";
+    try {
+      const res = await api("/api/usage");
+      box.textContent = res.text || "(No usage info)";
+    } catch (e) {
+      box.textContent = "Could not load usage.";
+    }
   }
 
   async function refreshPlugins() {
@@ -1893,6 +2217,7 @@
   el.searchInput.addEventListener("input", () => { state.searchQuery = el.searchInput.value; renderSidebar(); });
 
   document.getElementById("btn-new-chat").addEventListener("click", createNewChat);
+  document.getElementById("nav-device").addEventListener("click", () => { closeMobileDrawers(); openDeviceDialog(); });
   document.getElementById("nav-automations").addEventListener("click", () => { closeMobileDrawers(); openAutomationsDialog(); });
   document.getElementById("nav-plugins").addEventListener("click", () => { closeMobileDrawers(); openAuxPane("plugins"); });
   document.getElementById("btn-workspace-picker").addEventListener("click", openProjectDialog);
@@ -2017,10 +2342,6 @@
 
   document.getElementById("btn-refresh-models").addEventListener("click", () => refreshModels(true));
   document.querySelectorAll(".effort-opt").forEach((b) => b.addEventListener("click", () => selectEffort(b.dataset.effort || "")));
-  document.getElementById("btn-apply-custom-model").addEventListener("click", () => {
-    const val = document.getElementById("custom-model-input").value.trim();
-    if (val) { selectModel(val); document.getElementById("custom-model-input").value = ""; }
-  });
   document.querySelectorAll(".mode-choice").forEach((b) => b.addEventListener("click", () => selectMode(b.dataset.mode)));
 
   el.promptInput.addEventListener("input", () => { autoSizePrompt(); updateAutocomplete(); });
@@ -2101,9 +2422,47 @@
       showToast("Available in Android app");
     }
   });
+  document.getElementById("btn-open-device").addEventListener("click", () => {
+    el.settingsDialog.close();
+    openDeviceDialog();
+  });
   document.getElementById("btn-open-wizard").addEventListener("click", () => {
     el.settingsDialog.close();
     openWizard();
+  });
+
+  // Device & Tools Actions
+  document.getElementById("cfg-allow-non-ws").addEventListener("change", async (e) => {
+    try {
+      await api("/api/agent-settings", { method: "POST", body: JSON.stringify({ allowNonWorkspaceAccess: e.target.checked }) });
+      showToast(e.target.checked ? "Outside workspace enabled" : "Workspace-only mode");
+    } catch (_) { showToast("Could not save setting"); }
+  });
+  document.getElementById("cfg-use-g1-credits").addEventListener("change", async (e) => {
+    try {
+      await api("/api/agent-settings", { method: "POST", body: JSON.stringify({ useG1Credits: e.target.checked }) });
+      showToast(e.target.checked ? "G1 AI Credits enabled" : "G1 AI Credits disabled");
+    } catch (_) { showToast("Could not save setting"); }
+  });
+  document.getElementById("btn-dev-storage").addEventListener("click", async () => {
+    haptic();
+    try {
+      await api("/api/device/storage", { method: "POST" });
+      showToast("Approve storage prompt in Android");
+      setTimeout(refreshDeviceCapabilities, 3000);
+    } catch (_) { showToast("Could not request storage"); }
+  });
+  document.getElementById("btn-dev-api-pkg").addEventListener("click", () => startDeviceInstall(["termux-api"]));
+  document.getElementById("btn-dev-api-app").addEventListener("click", () => {
+    haptic();
+    if (nativeBridge()?.openTermuxApiDownloadPage) nativeBridge().openTermuxApiDownloadPage();
+    else openExternal("https://github.com/termux/termux-api/releases/latest");
+  });
+  document.getElementById("btn-dev-install-essentials").addEventListener("click", () => startDeviceInstall(["git", "node", "python", "cli"]));
+  document.getElementById("btn-dev-refresh").addEventListener("click", refreshDeviceCapabilities);
+  document.getElementById("btn-dev-refresh-usage").addEventListener("click", refreshAccountUsage);
+  document.getElementById("btn-preview-external").addEventListener("click", () => {
+    if (currentPreviewRawUrl) openExternal(currentPreviewRawUrl);
   });
 
   // Setup Wizard Actions

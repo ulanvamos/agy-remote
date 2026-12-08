@@ -1,0 +1,15 @@
+wing: agy_remote
+rooms:
+- name: android_app
+  description: Files from android-app/
+  keywords:
+  - android_app
+  - android-app
+- name: termux_bridge
+  description: Files from termux-bridge/
+  keywords:
+  - termux_bridge
+  - termux-bridge
+- name: general
+  description: Files that don't fit other rooms
+  keywords: []

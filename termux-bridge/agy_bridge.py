@@ -16,6 +16,7 @@ import asyncio
 import base64
 import collections
 import hashlib
+import html as html_lib
 import json
 import mimetypes
 import os
@@ -31,6 +32,8 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -45,13 +48,18 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.1.6"
+VERSION = "3.2.0"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
 UPLOADS_DIR = DATA_DIR / "uploads"
 
 NOISE_LINE_RE = re.compile(r"^ERROR:\s+logging before google\.Init:.*$", re.IGNORECASE)
+MODEL_NOISE_RE = re.compile(
+    r"^(fetching|loading|error|warning|note|usage|tip|please|available models|current model|default model|run |use )",
+    re.IGNORECASE,
+)
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-/:@]*$")
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 
 
@@ -566,19 +574,74 @@ def _extract_nested_text(obj: Any, depth: int = 0) -> str:
     return ""
 
 
-def extract_stream_event(raw_line: str) -> Dict[str, Any]:
+def _summarize_tool_args(args: Any) -> str:
+    if isinstance(args, str):
+        return args.strip()[:220]
+    if not isinstance(args, dict):
+        return ""
+    for k in ("command", "CommandLine", "cmd", "path", "Path", "file_path", "filePath", "query", "url", "pattern", "toolSummary"):
+        val = args.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:220]
+    try:
+        s = json.dumps(args, ensure_ascii=False)
+        return s[:220] if s != "{}" else ""
+    except Exception:
+        return ""
+
+
+def _extract_block_events(blocks: Any, conv_id: str) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    if not isinstance(blocks, list):
+        return events
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        btype = str(b.get("type") or "").lower()
+        if btype in ("thinking", "thought", "reasoning") or b.get("thought") is True:
+            t = b.get("thinking") or b.get("thought") or b.get("text") or b.get("content") or ""
+            if isinstance(t, str) and t.strip():
+                events.append({"kind": "thought", "text": t, "conversationId": conv_id})
+        elif btype in ("tool_use", "tool_call", "function_call") or "functionCall" in b:
+            fc = b.get("functionCall") if isinstance(b.get("functionCall"), dict) else b
+            name = fc.get("name") or fc.get("tool") or "tool"
+            args = fc.get("input") or fc.get("args") or fc.get("arguments") or {}
+            events.append({
+                "kind": "tool_call",
+                "toolName": str(name),
+                "toolArgs": args,
+                "toolSummary": _summarize_tool_args(args),
+                "conversationId": conv_id,
+            })
+        elif btype in ("tool_result", "function_response") or "functionResponse" in b:
+            fr = b.get("functionResponse") if isinstance(b.get("functionResponse"), dict) else b
+            name = fr.get("name") or fr.get("tool") or "tool"
+            raw_out = fr.get("content") or fr.get("output") or fr.get("result") or fr.get("response") or ""
+            out_text = _extract_nested_text(raw_out) if not isinstance(raw_out, str) else raw_out
+            events.append({
+                "kind": "tool_result",
+                "toolName": str(name),
+                "text": str(out_text).strip()[:400],
+                "conversationId": conv_id,
+            })
+        elif btype in ("text", "output_text", "") and isinstance(b.get("text"), str) and b.get("text"):
+            events.append({"kind": "delta", "text": b["text"], "conversationId": conv_id})
+    return events
+
+
+def extract_stream_events(raw_line: str) -> List[Dict[str, Any]]:
     stripped = raw_line.strip()
     if not stripped or is_noise_line(stripped):
-        return {"kind": "noop"}
+        return []
     if not stripped.startswith("{"):
-        return {"kind": "delta", "text": raw_line}
+        return [{"kind": "delta", "text": raw_line}]
     try:
         obj = json.loads(stripped)
     except json.JSONDecodeError:
-        return {"kind": "delta", "text": raw_line}
+        return [{"kind": "delta", "text": raw_line}]
 
     if not isinstance(obj, dict):
-        return {"kind": "delta", "text": raw_line}
+        return [{"kind": "delta", "text": raw_line}]
 
     data_dict = obj.get("data") if isinstance(obj.get("data"), dict) else {}
     meta_dict = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
@@ -593,45 +656,67 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     )
 
     ev_type = str(obj.get("type") or obj.get("event") or "").lower()
-    role = str(obj.get("role") or (obj.get("message") or {}).get("role") or "").lower()
+    msg_obj = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+    role = str(obj.get("role") or msg_obj.get("role") or "").lower()
 
-    if role == "user" or ev_type in ("user", "user_message", "init", "session", "start", "ping"):
-        return {"kind": "meta", "conversationId": conv_id} if conv_id else {"kind": "noop"}
+    if role == "user" or ev_type in ("user", "user_message"):
+        tr_events = [e for e in _extract_block_events(msg_obj.get("content") or obj.get("content"), conv_id) if e["kind"] == "tool_result"]
+        if tr_events:
+            return tr_events
+        return [{"kind": "meta", "conversationId": conv_id}] if conv_id else []
+
+    if ev_type in ("init", "session", "start", "ping", "system"):
+        return [{"kind": "meta", "conversationId": conv_id}] if conv_id else []
 
     if ev_type in ("thought", "thinking", "reasoning", "thought_delta", "thinking_delta"):
         text = obj.get("text") or obj.get("delta") or obj.get("content") or obj.get("thinking") or ""
-        return {"kind": "thought", "text": str(text), "conversationId": conv_id}
+        return [{"kind": "thought", "text": str(text), "conversationId": conv_id}] if text else []
 
     if ev_type in ("tool_call", "tool_use", "function_call", "tool"):
-        name = obj.get("name") or obj.get("tool") or (obj.get("tool_call") or {}).get("name") or "tool"
-        args = obj.get("args") or obj.get("input") or obj.get("arguments") or {}
-        return {"kind": "tool_call", "toolName": str(name), "toolArgs": args, "conversationId": conv_id}
+        tc_obj = obj.get("tool_call") if isinstance(obj.get("tool_call"), dict) else {}
+        name = obj.get("name") or obj.get("tool") or tc_obj.get("name") or "tool"
+        args = obj.get("args") or obj.get("input") or obj.get("arguments") or tc_obj.get("args") or {}
+        return [{
+            "kind": "tool_call",
+            "toolName": str(name),
+            "toolArgs": args,
+            "toolSummary": _summarize_tool_args(args),
+            "conversationId": conv_id,
+        }]
 
     if ev_type in ("tool_result", "function_response"):
         name = obj.get("name") or obj.get("tool") or "tool"
-        out = obj.get("output") or obj.get("result") or obj.get("content") or ""
-        return {"kind": "tool_result", "toolName": str(name), "text": str(out)[:400], "conversationId": conv_id}
+        raw_out = obj.get("output") or obj.get("result") or obj.get("content") or ""
+        out_text = _extract_nested_text(raw_out) if not isinstance(raw_out, str) else raw_out
+        return [{"kind": "tool_result", "toolName": str(name), "text": str(out_text).strip()[:400], "conversationId": conv_id}]
 
     if ev_type == "error" or ("error" in obj and isinstance(obj["error"], (str, dict)) and obj["error"]):
         err = obj.get("error")
         msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
-        return {"kind": "error", "text": msg, "conversationId": conv_id}
+        return [{"kind": "error", "text": msg, "conversationId": conv_id}]
 
     if ev_type in ("result", "done", "complete", "final", "turn_complete", "response"):
-        return {"kind": "result", "text": _extract_nested_text(obj), "conversationId": conv_id}
+        return [{"kind": "result", "text": _extract_nested_text(obj), "conversationId": conv_id}]
 
     delta = obj.get("delta")
     if isinstance(delta, dict) and (delta.get("type") == "thinking_delta" or "thinking" in delta):
-        return {"kind": "thought", "text": str(delta.get("thinking") or delta.get("text") or ""), "conversationId": conv_id}
+        t = str(delta.get("thinking") or delta.get("text") or "")
+        return [{"kind": "thought", "text": t, "conversationId": conv_id}] if t else []
+
+    nested_blocks = msg_obj.get("content") or obj.get("content") or msg_obj.get("parts") or obj.get("parts")
+    if isinstance(nested_blocks, list):
+        block_evs = _extract_block_events(nested_blocks, conv_id)
+        if block_evs:
+            return block_evs
 
     extracted = _extract_nested_text(obj)
     if extracted:
-        return {"kind": "delta", "text": extracted, "conversationId": conv_id}
+        return [{"kind": "delta", "text": extracted, "conversationId": conv_id}]
 
     if conv_id:
-        return {"kind": "meta", "conversationId": conv_id}
+        return [{"kind": "meta", "conversationId": conv_id}]
 
-    return {"kind": "noop"}
+    return []
 
 
 async def run_quick_cmd(cmd: List[str], cwd: Optional[str] = None, timeout: float = 15.0) -> Tuple[int, str, str]:
@@ -729,27 +814,312 @@ def parse_models_output(raw: str) -> List[Dict[str, str]]:
         except Exception:
             pass
 
-    models: List[Dict[str, str]] = []
+    models: List[Dict[str, Any]] = []
     seen = set()
     for line in raw.splitlines():
-        clean = line.strip()
-        if not clean or clean.startswith("-") or clean.startswith("=") or clean.lower().startswith("available"):
+        clean = strip_ansi(line).strip()
+        if not clean or is_noise_line(clean) or clean.startswith("-") or clean.startswith("="):
             continue
-        clean = re.sub(r"^[\*\-•>✓\s]+", "", clean).strip()
+        if MODEL_NOISE_RE.match(clean) or clean.endswith("...") or clean.endswith("…"):
+            continue
+        low_line = clean.lower()
+        is_default = bool(re.match(r"^[\*>✓●]", clean)) or "(default)" in low_line or "(current)" in low_line
+        clean = re.sub(r"\((default|current|selected)\)", "", clean, flags=re.IGNORECASE)
+        clean = re.sub(r"^[\*\-•>✓●\s]+", "", clean).strip()
         if not clean:
             continue
-        parts = re.split(r"\s{2,}|\t|\s+-\s+|\s+:\s+", clean, maxsplit=1)
+        parts = re.split(r"\s{2,}|\t|\s+-\s+|\s+:\s+|\s+—\s+", clean, maxsplit=1)
         first = parts[0].strip()
         desc = parts[1].strip() if len(parts) > 1 else ""
         if first.lower() in ("model", "id", "name", "alias", "models"):
             continue
         model_id = first.split()[0] if first else ""
-        if not model_id or model_id in seen:
+        if not model_id or model_id in seen or not MODEL_ID_RE.match(model_id):
             continue
         seen.add(model_id)
         label = first if len(first) > len(model_id) else model_id
-        models.append({"id": model_id, "label": label, "description": desc})
+        models.append({"id": model_id, "label": label, "description": desc, "isDefault": is_default})
     return models
+
+
+# ---------------------------------------------------------------------------
+# Device capabilities: storage, coding toolchains, Termux:API, agent settings
+# ---------------------------------------------------------------------------
+
+DEV_TOOLS: List[Dict[str, str]] = [
+    {"id": "git", "label": "Git", "pkg": "git", "bin": "git"},
+    {"id": "node", "label": "Node.js & npm", "pkg": "nodejs-lts", "bin": "node"},
+    {"id": "python", "label": "Python & pip", "pkg": "python", "bin": "python3"},
+    {"id": "clang", "label": "C / C++ (clang, make, cmake)", "pkg": "clang make cmake", "bin": "clang"},
+    {"id": "rust", "label": "Rust & Cargo", "pkg": "rust", "bin": "rustc"},
+    {"id": "go", "label": "Go", "pkg": "golang", "bin": "go"},
+    {"id": "java", "label": "Java (OpenJDK 17)", "pkg": "openjdk-17", "bin": "java"},
+    {"id": "cli", "label": "CLI essentials (ripgrep, fd, jq, zip)", "pkg": "ripgrep fd jq zip unzip wget", "bin": "rg"},
+    {"id": "termux-api", "label": "Termux:API commands", "pkg": "termux-api", "bin": "termux-battery-status"},
+]
+
+AGY_CLI_SETTINGS = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+DEVICE_RULE_FILE = Path.home() / ".gemini" / "config" / "rules" / "agy-android-device.md"
+AGENT_SETTING_KEYS = ("allowNonWorkspaceAccess", "useG1Credits")
+
+
+def _which(name: str) -> Optional[str]:
+    return shutil.which(name, path=build_env().get("PATH"))
+
+
+def is_termux_env() -> bool:
+    return "com.termux" in os.environ.get("PREFIX", "") or Path("/data/data/com.termux/files/usr").is_dir()
+
+
+def read_agy_cli_settings() -> Dict[str, Any]:
+    try:
+        if AGY_CLI_SETTINGS.is_file():
+            data = json.loads(AGY_CLI_SETTINGS.read_text(encoding="utf-8", errors="replace") or "{}")
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def write_agy_cli_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
+    cur = read_agy_cli_settings()
+    for k, v in patch.items():
+        if v is None or v is False:
+            cur.pop(k, None)
+        else:
+            cur[k] = v
+    AGY_CLI_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    AGY_CLI_SETTINGS.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return cur
+
+
+def storage_status() -> Dict[str, Any]:
+    shared = Path.home() / "storage" / "shared"
+    granted = False
+    try:
+        if shared.exists():
+            os.listdir(str(shared))
+            granted = True
+    except Exception:
+        granted = False
+    return {"granted": granted, "path": str(shared)}
+
+
+def detect_capabilities(termux_api_app: Optional[bool]) -> Dict[str, Any]:
+    tools = [
+        {"id": t["id"], "label": t["label"], "installed": bool(_which(t["bin"]))}
+        for t in DEV_TOOLS
+    ]
+    cfg = read_agy_cli_settings()
+    return {
+        "ok": True,
+        "termux": is_termux_env(),
+        "storage": storage_status(),
+        "tools": tools,
+        "termuxApi": {
+            "package": bool(_which("termux-battery-status")),
+            "app": termux_api_app,
+        },
+        "agentSettings": {k: bool(cfg.get(k, False)) for k in AGENT_SETTING_KEYS},
+    }
+
+
+def build_device_rules(caps: Dict[str, Any]) -> str:
+    home = str(Path.home())
+    installed = [t["label"] for t in caps["tools"] if t["installed"] and t["id"] != "termux-api"]
+    missing = [t["label"] for t in caps["tools"] if not t["installed"] and t["id"] != "termux-api"]
+    lines = [
+        "---",
+        "trigger: always_on",
+        'description: "Android device environment (Termux) for sessions started from the Agy app"',
+        "---",
+        "",
+        "# Environment: Android phone/tablet via Termux (Agy app)",
+        "",
+        f"- Shell is Termux bash on Android. HOME is `{home}`. No root, no sudo, no systemd, no Docker, no GUI/X11.",
+        "- Install packages with `pkg install -y <name>` (Termux repo). Use `pip`/`npm`/`cargo` for language packages.",
+        "- Bind dev servers to 127.0.0.1 and open them in the phone browser with `termux-open-url http://127.0.0.1:<port>`.",
+        "- Keep output concise: the user reads replies on a phone screen.",
+    ]
+    st = caps["storage"]
+    if st["granted"]:
+        lines.append(
+            "- Shared phone storage is available: `~/storage/shared` (= /sdcard), `~/storage/downloads`, "
+            "`~/storage/dcim`, `~/storage/pictures`, `~/storage/music`, `~/storage/movies`."
+        )
+    else:
+        lines.append(
+            "- Shared phone storage (/sdcard) is NOT granted yet. If a task needs Downloads/Photos/Documents, "
+            "ask the user to enable it in Agy > Device & Tools > Shared storage."
+        )
+    if installed:
+        lines.append(f"- Installed toolchains: {', '.join(installed)}.")
+    if missing:
+        lines.append(
+            f"- Not installed yet: {', '.join(missing)}. Install with `pkg install -y ...` when a task needs them "
+            "(or the user can tap Install in Agy > Device & Tools)."
+        )
+    api = caps["termuxApi"]
+    if api["package"] and api["app"] is not False:
+        lines += [
+            "- Termux:API is available for phone features: `termux-clipboard-get`, `termux-clipboard-set`, "
+            "`termux-notification`, `termux-toast`, `termux-vibrate`, `termux-battery-status`, `termux-share`, "
+            "`termux-open`, `termux-open-url`, `termux-camera-photo`, `termux-location`, `termux-tts-speak`, "
+            "`termux-wifi-connectioninfo`, `termux-volume`, `termux-torch`.",
+        ]
+    else:
+        lines.append(
+            "- Termux:API (clipboard, notifications, camera, battery, share) is not set up. "
+            "Ask the user to enable it in Agy > Device & Tools > Termux:API if a task needs phone features."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def sync_device_rules(caps: Dict[str, Any]) -> bool:
+    if not is_termux_env():
+        return False
+    try:
+        content = build_device_rules(caps)
+        if DEVICE_RULE_FILE.is_file() and DEVICE_RULE_FILE.read_text(encoding="utf-8", errors="replace") == content:
+            return True
+        DEVICE_RULE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        DEVICE_RULE_FILE.write_text(content, encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def render_docx_to_html(path: Path) -> Dict[str, Any]:
+    """Zero-dependency pure-stdlib DOCX -> rich HTML preview (headings, tables, bold/italic, embedded images)."""
+    W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    R_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+    with zipfile.ZipFile(str(path), "r") as zf:
+        rels: Dict[str, str] = {}
+        try:
+            rel_xml = ET.fromstring(zf.read("word/_rels/document.xml.rels"))
+            for rel in rel_xml:
+                rid = rel.attrib.get("Id", "")
+                tgt = rel.attrib.get("Target", "")
+                if rid and tgt:
+                    rels[rid] = tgt
+        except Exception:
+            pass
+
+        img_cache: Dict[str, str] = {}
+        img_count = 0
+
+        def get_img_data_uri(rid: str) -> str:
+            nonlocal img_count
+            if rid in img_cache:
+                return img_cache[rid]
+            tgt = rels.get(rid, "")
+            if not tgt:
+                return ""
+            zip_path = ("word/" + tgt.lstrip("/")) if not tgt.startswith("word/") else tgt
+            zip_path = zip_path.replace("\\", "/")
+            try:
+                data = zf.read(zip_path)
+                if len(data) > 6 * 1024 * 1024:
+                    return ""
+                mime, _ = mimetypes.guess_type(zip_path)
+                mime = mime or "image/png"
+                uri = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+                img_cache[rid] = uri
+                img_count += 1
+                return uri
+            except Exception:
+                return ""
+
+        def render_paragraph(p_el: ET.Element) -> str:
+            style_val = ""
+            ppr = p_el.find(f"{W_NS}pPr")
+            if ppr is not None:
+                ps = ppr.find(f"{W_NS}pStyle")
+                if ps is not None:
+                    style_val = (ps.attrib.get(f"{W_NS}val") or "").lower()
+            parts: List[str] = []
+            for child in p_el:
+                if child.tag == f"{W_NS}r":
+                    rpr = child.find(f"{W_NS}rPr")
+                    is_bold = rpr is not None and rpr.find(f"{W_NS}b") is not None
+                    is_ital = rpr is not None and rpr.find(f"{W_NS}i") is not None
+                    run_html = ""
+                    for sub in child:
+                        if sub.tag == f"{W_NS}t" and sub.text:
+                            run_html += html_lib.escape(sub.text)
+                        elif sub.tag == f"{W_NS}br":
+                            run_html += "<br>"
+                        elif sub.tag == f"{W_NS}tab":
+                            run_html += "&emsp;"
+                        elif sub.tag == f"{W_NS}drawing":
+                            for blip in sub.iter(f"{A_NS}blip"):
+                                rid = blip.attrib.get(f"{R_NS}embed", "")
+                                uri = get_img_data_uri(rid)
+                                if uri:
+                                    parts.append(f'<div class="docx-img-wrap"><img src="{uri}" alt=""></div>')
+                    if run_html:
+                        if is_bold:
+                            run_html = f"<strong>{run_html}</strong>"
+                        if is_ital:
+                            run_html = f"<em>{run_html}</em>"
+                        parts.append(run_html)
+                elif child.tag == f"{W_NS}hyperlink":
+                    txt = "".join(t.text or "" for t in child.iter(f"{W_NS}t"))
+                    if txt:
+                        parts.append(f'<span class="docx-link">{html_lib.escape(txt)}</span>')
+            inner = "".join(parts).strip()
+            if not inner:
+                return ""
+            if "title" in style_val and "subtitle" not in style_val:
+                return f'<h1 class="docx-title">{inner}</h1>'
+            if "subtitle" in style_val:
+                return f'<p class="docx-subtitle">{inner}</p>'
+            if style_val.startswith("heading1") or style_val == "1":
+                return f"<h1>{inner}</h1>"
+            if style_val.startswith("heading2") or style_val == "2":
+                return f"<h2>{inner}</h2>"
+            if style_val.startswith("heading3") or style_val.startswith("heading4"):
+                return f"<h3>{inner}</h3>"
+            if "list" in style_val or (ppr is not None and ppr.find(f"{W_NS}numPr") is not None):
+                return f'<p class="docx-li">• {inner}</p>'
+            return f"<p>{inner}</p>"
+
+        def render_table(tbl_el: ET.Element) -> str:
+            rows_html: List[str] = []
+            for r_idx, tr in enumerate(tbl_el.findall(f"{W_NS}tr")):
+                cells_html: List[str] = []
+                tag = "th" if r_idx == 0 else "td"
+                for tc in tr.findall(f"{W_NS}tc"):
+                    cell_parts = [render_paragraph(p) for p in tc.findall(f"{W_NS}p")]
+                    cells_html.append(f"<{tag}>{''.join(cell_parts)}</{tag}>")
+                rows_html.append(f"<tr>{''.join(cells_html)}</tr>")
+            return f'<div class="md-table-wrap"><table class="md-table">{"".join(rows_html)}</table></div>'
+
+        doc_xml = ET.fromstring(zf.read("word/document.xml"))
+        body = doc_xml.find(f"{W_NS}body")
+        out_blocks: List[str] = []
+        if body is not None:
+            for elem in body:
+                if elem.tag == f"{W_NS}p":
+                    h = render_paragraph(elem)
+                    if h:
+                        out_blocks.append(h)
+                elif elem.tag == f"{W_NS}tbl":
+                    out_blocks.append(render_table(elem))
+
+    sz = path.stat().st_size
+    return {
+        "ok": True,
+        "kind": "docx",
+        "path": str(path),
+        "name": path.name,
+        "size": sz,
+        "imageCount": img_count,
+        "html": "".join(out_blocks) or "<p>(Empty document)</p>",
+        "rawUrl": f"/api/fs/raw?path={urllib.parse.quote(str(path))}",
+    }
 
 
 def _install_agy_arm64_fallback() -> Tuple[bool, str]:
@@ -817,6 +1187,74 @@ class BridgeServer:
         self._auth_cache: Optional[Dict[str, Any]] = None
         self._auth_cache_at: float = 0.0
         self._auth_lock = asyncio.Lock()
+        self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.termux_api_app: Optional[bool] = None
+
+    def _start_job(self, title: str, cmd: List[str], timeout: float = 1800.0) -> Dict[str, Any]:
+        jid = f"job-{uuid.uuid4().hex[:8]}"
+        job: Dict[str, Any] = {
+            "id": jid,
+            "title": title,
+            "status": "running",
+            "lastLine": "",
+            "log": [],
+            "exitCode": None,
+            "startedAt": now_ms(),
+            "finishedAt": None,
+        }
+        self.jobs[jid] = job
+        asyncio.create_task(self._run_job(job, cmd, timeout))
+        return job
+
+    async def _run_job(self, job: Dict[str, Any], cmd: List[str], timeout: float) -> None:
+        proc: Optional[asyncio.subprocess.Process] = None
+        try:
+            env = build_env()
+            env["DEBIAN_FRONTEND"] = "noninteractive"
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=env,
+                cwd=str(Path.home()),
+            )
+
+            async def pump() -> None:
+                assert proc is not None and proc.stdout is not None
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    txt = strip_ansi(raw.decode("utf-8", errors="replace")).strip()
+                    if txt and not is_noise_line(txt):
+                        job["log"].append(txt[:300])
+                        if len(job["log"]) > 200:
+                            del job["log"][:-200]
+                        job["lastLine"] = txt[:160]
+                await proc.wait()
+
+            await asyncio.wait_for(pump(), timeout=timeout)
+            job["exitCode"] = proc.returncode
+            job["status"] = "done" if proc.returncode == 0 else "failed"
+        except asyncio.TimeoutError:
+            job["status"] = "failed"
+            job["lastLine"] = "Timed out"
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        except Exception as exc:
+            job["status"] = "failed"
+            job["lastLine"] = str(exc)[:160]
+        finally:
+            job["finishedAt"] = now_ms()
+            try:
+                caps = await asyncio.to_thread(detect_capabilities, self.termux_api_app)
+                await asyncio.to_thread(sync_device_rules, caps)
+            except Exception:
+                pass
 
     def _stop_auth_pty(self) -> None:
         if self._auth_pty is not None:
@@ -1205,45 +1643,63 @@ class BridgeServer:
                     if not raw:
                         break
                     line = raw.decode("utf-8", errors="replace")
-                    ev = extract_stream_event(line)
-                    if ev.get("conversationId"):
-                        sess["conversationId"] = ev["conversationId"]
-                    kind = ev.get("kind")
-                    if kind == "delta" and ev.get("text"):
-                        text_parts.append(ev["text"])
-                        await self.broadcast_chat(
-                            {
-                                "type": "delta",
-                                "sessionId": session_id,
-                                "assistantId": assistant_id,
-                                "text": ev["text"],
+                    for ev in extract_stream_events(line):
+                        if ev.get("conversationId"):
+                            sess["conversationId"] = ev["conversationId"]
+                        kind = ev.get("kind")
+                        if kind == "delta" and ev.get("text"):
+                            text_parts.append(ev["text"])
+                            await self.broadcast_chat(
+                                {
+                                    "type": "delta",
+                                    "sessionId": session_id,
+                                    "assistantId": assistant_id,
+                                    "text": ev["text"],
+                                }
+                            )
+                        elif kind == "thought" and ev.get("text"):
+                            thought_parts.append(ev["text"])
+                            await self.broadcast_chat(
+                                {
+                                    "type": "thought",
+                                    "sessionId": session_id,
+                                    "assistantId": assistant_id,
+                                    "text": ev["text"],
+                                }
+                            )
+                        elif kind == "tool_call":
+                            tc = {
+                                "name": ev.get("toolName", "tool"),
+                                "summary": ev.get("toolSummary", ""),
+                                "args": ev.get("toolArgs", {}),
+                                "result": "",
                             }
-                        )
-                    elif kind == "thought" and ev.get("text"):
-                        thought_parts.append(ev["text"])
-                        await self.broadcast_chat(
-                            {
-                                "type": "thought",
-                                "sessionId": session_id,
-                                "assistantId": assistant_id,
-                                "text": ev["text"],
-                            }
-                        )
-                    elif kind == "tool_call":
-                        tc = {"name": ev.get("toolName", "tool"), "args": ev.get("toolArgs", {})}
-                        tool_calls.append(tc)
-                        await self.broadcast_chat(
-                            {
-                                "type": "tool_call",
-                                "sessionId": session_id,
-                                "assistantId": assistant_id,
-                                "tool": tc,
-                            }
-                        )
-                    elif kind == "result" and ev.get("text"):
-                        final_result_text = ev["text"]
-                    elif kind == "error" and ev.get("text"):
-                        stderr_lines.append(ev["text"] + "\n")
+                            tool_calls.append(tc)
+                            await self.broadcast_chat(
+                                {
+                                    "type": "tool_call",
+                                    "sessionId": session_id,
+                                    "assistantId": assistant_id,
+                                    "tool": tc,
+                                }
+                            )
+                        elif kind == "tool_result":
+                            res_txt = str(ev.get("text", "")).strip()
+                            if tool_calls and res_txt:
+                                tool_calls[-1]["result"] = res_txt[:360]
+                            await self.broadcast_chat(
+                                {
+                                    "type": "tool_result",
+                                    "sessionId": session_id,
+                                    "assistantId": assistant_id,
+                                    "toolName": ev.get("toolName", ""),
+                                    "text": res_txt[:360],
+                                }
+                            )
+                        elif kind == "result" and ev.get("text"):
+                            final_result_text = ev["text"]
+                        elif kind == "error" and ev.get("text"):
+                            stderr_lines.append(ev["text"] + "\n")
             finally:
                 await stderr_task
                 rc = await proc.wait()
@@ -1600,9 +2056,106 @@ class BridgeServer:
 
         if method == "GET" and path == "/api/models":
             agy_bin = self._resolve_agy_bin()
-            rc, out, err = await run_quick_cmd([agy_bin, "models"], timeout=12)
-            parsed = parse_models_output(out)
-            await self._send_json(writer, 200, {"models": parsed, "raw": out, "error": err if rc != 0 else ""})
+            rc, out, err = await run_quick_cmd([agy_bin, "models"], timeout=15)
+            combined_low = (out + "\n" + err).lower()
+            needs_login = "sign in" in combined_low or "not signed in" in combined_low
+            parsed = [] if needs_login else parse_models_output(out)
+            error = ""
+            if needs_login:
+                error = "Please sign in to view available models."
+            elif rc != 0 and not parsed:
+                error = (err or out).strip()[:300]
+            await self._send_json(writer, 200, {"models": parsed, "raw": out, "error": error, "signedIn": not needs_login})
+            return
+
+        if method == "GET" and path == "/api/device/capabilities":
+            api_app_q = (query.get("termuxApiApp") or [""])[0]
+            if api_app_q in ("0", "1"):
+                self.termux_api_app = api_app_q == "1"
+            caps = await asyncio.to_thread(detect_capabilities, self.termux_api_app)
+            caps["rulesSynced"] = await asyncio.to_thread(sync_device_rules, caps)
+            caps["jobs"] = [
+                {k: v for k, v in j.items() if k != "log"}
+                for j in self.jobs.values()
+                if j["status"] == "running"
+            ]
+            await self._send_json(writer, 200, caps)
+            return
+
+        if method == "POST" and path == "/api/device/storage":
+            setup_bin = _which("termux-setup-storage")
+            bash_bin = _which("bash") or "/data/data/com.termux/files/usr/bin/bash"
+            if not setup_bin:
+                await self._send_json(writer, 400, {"ok": False, "error": "termux-setup-storage is not available."})
+                return
+            proc = await asyncio.create_subprocess_exec(
+                bash_bin, "-lc", "yes | termux-setup-storage",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                env=build_env(),
+                cwd=str(Path.home()),
+            )
+            asyncio.create_task(proc.wait())
+            await self._send_json(writer, 200, {"ok": True, "started": True})
+            return
+
+        if method == "POST" and path == "/api/device/install":
+            ids = payload.get("ids") or []
+            if not isinstance(ids, list):
+                ids = []
+            chosen = [t for t in DEV_TOOLS if t["id"] in ids]
+            pkgs: List[str] = []
+            for t in chosen:
+                for p in t["pkg"].split():
+                    if p not in pkgs:
+                        pkgs.append(p)
+            if not pkgs:
+                await self._send_json(writer, 400, {"ok": False, "error": "No known tools selected."})
+                return
+            bash_bin = _which("bash") or "/data/data/com.termux/files/usr/bin/bash"
+            pkg_list = " ".join(shlex.quote(p) for p in pkgs)
+            script = (
+                "export DEBIAN_FRONTEND=noninteractive; "
+                "pkg update -y -o Dpkg::Options::=--force-confold || true; "
+                f"pkg install -y -o Dpkg::Options::=--force-confold {pkg_list}"
+            )
+            title = ", ".join(t["label"] for t in chosen)
+            job = self._start_job(title, [bash_bin, "-lc", script], timeout=2400.0)
+            await self._send_json(writer, 200, {"ok": True, "jobId": job["id"], "title": title})
+            return
+
+        if method == "GET" and path.startswith("/api/jobs/"):
+            jid = path.rsplit("/", 1)[-1]
+            job = self.jobs.get(jid)
+            if not job:
+                await self._send_json(writer, 404, {"error": "Job not found"})
+                return
+            out_job = {k: v for k, v in job.items() if k != "log"}
+            out_job["logTail"] = job["log"][-25:]
+            await self._send_json(writer, 200, out_job)
+            return
+
+        if method == "POST" and path == "/api/agent-settings":
+            patch = {k: bool(payload[k]) for k in AGENT_SETTING_KEYS if k in payload}
+            try:
+                cur = await asyncio.to_thread(write_agy_cli_settings, patch)
+            except Exception as exc:
+                await self._send_json(writer, 500, {"ok": False, "error": str(exc)})
+                return
+            await self._send_json(
+                writer, 200, {"ok": True, "agentSettings": {k: bool(cur.get(k, False)) for k in AGENT_SETTING_KEYS}}
+            )
+            return
+
+        if method == "GET" and path == "/api/usage":
+            agy_bin = self._resolve_agy_bin()
+            rc, out, err = await run_quick_cmd([agy_bin, "usage"], timeout=20)
+            text = (out or err).strip()
+            needs_login = "sign in" in text.lower()
+            await self._send_json(
+                writer, 200, {"ok": rc == 0 and not needs_login, "signedIn": not needs_login, "text": text[:4000]}
+            )
             return
 
         if method == "GET" and path == "/api/plugins":
@@ -1818,6 +2371,8 @@ class BridgeServer:
 
         if method == "GET" and path == "/api/fs/read":
             raw_file = (query.get("path") or [""])[0]
+            if raw_file.startswith("file://"):
+                raw_file = urllib.parse.unquote(urllib.parse.urlparse(raw_file).path)
             target = Path(expand_path(raw_file))
             if not target.is_file():
                 await self._send_json(writer, 404, {"error": "File not found"})
@@ -1828,6 +2383,63 @@ class BridgeServer:
                 await self._send_json(writer, 200, {"path": str(target), "name": target.name, "content": content})
             except Exception as exc:
                 await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
+        if method == "GET" and path == "/api/fs/raw":
+            raw_file = (query.get("path") or [""])[0]
+            if raw_file.startswith("file://"):
+                raw_file = urllib.parse.unquote(urllib.parse.urlparse(raw_file).path)
+            target = Path(expand_path(raw_file))
+            if not target.is_file():
+                await self._send_json(writer, 404, {"error": "File not found"})
+                return
+            try:
+                sz = target.stat().st_size
+                if sz > 35 * 1024 * 1024:
+                    await self._send_json(writer, 413, {"error": "File too large to serve (max 35MB)"})
+                    return
+                mime, _ = mimetypes.guess_type(str(target))
+                if target.suffix.lower() == ".docx":
+                    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                await self._send_http(writer, 200, target.read_bytes(), mime or "application/octet-stream")
+            except Exception as exc:
+                await self._send_json(writer, 500, {"error": str(exc)})
+            return
+
+        if method == "GET" and path == "/api/fs/preview":
+            raw_file = (query.get("path") or [""])[0]
+            if raw_file.startswith("file://"):
+                raw_file = urllib.parse.unquote(urllib.parse.urlparse(raw_file).path)
+            target = Path(expand_path(raw_file))
+            if not target.is_file():
+                await self._send_json(writer, 404, {"error": f"File not found: {target}"})
+                return
+            ext = target.suffix.lower()
+            sz = target.stat().st_size
+            raw_url = f"/api/fs/raw?path={urllib.parse.quote(str(target))}"
+            try:
+                if ext == ".docx":
+                    res = await asyncio.to_thread(render_docx_to_html, target)
+                    await self._send_json(writer, 200, res)
+                    return
+                if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"):
+                    await self._send_json(writer, 200, {"ok": True, "kind": "image", "path": str(target), "name": target.name, "size": sz, "rawUrl": raw_url})
+                    return
+                if ext == ".pdf":
+                    await self._send_json(writer, 200, {"ok": True, "kind": "pdf", "path": str(target), "name": target.name, "size": sz, "rawUrl": raw_url})
+                    return
+                if ext in (".html", ".htm"):
+                    await self._send_json(writer, 200, {"ok": True, "kind": "html", "path": str(target), "name": target.name, "size": sz, "rawUrl": raw_url})
+                    return
+                head = target.read_bytes()[:131072]
+                if b"\x00" in head[:4096]:
+                    await self._send_json(writer, 200, {"ok": True, "kind": "binary", "path": str(target), "name": target.name, "size": sz, "rawUrl": raw_url})
+                    return
+                txt = head.decode("utf-8", errors="replace")
+                kind = "markdown" if ext in (".md", ".markdown") else "text"
+                await self._send_json(writer, 200, {"ok": True, "kind": kind, "path": str(target), "name": target.name, "size": sz, "content": txt, "truncated": sz > 131072, "rawUrl": raw_url})
+            except Exception as exc:
+                await self._send_json(writer, 500, {"ok": False, "error": str(exc)})
             return
 
         await self._send_json(writer, 404, {"error": f"Unknown route: {method} {path}"})
