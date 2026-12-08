@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-AGY Remote - Termux Background Bridge Server
+AGY Remote v2.0 - Termux Background Bridge Server
 Zero-dependency pure Python 3 asyncio server (HTTP REST + RFC 6455 WebSocket + Linux PTY).
-Bridges Android Tablet App <-> Termux `agy` CLI (Chat stream-json + Interactive PTY TUI).
+Powers the Antigravity 2.0 Tablet UI: Chat, Model Picker, Git Diff Review, MCP/Plugins,
+Workspace File Browser, and Interactive PTY Terminal.
 """
 
 import argparse
@@ -19,7 +20,6 @@ import shutil
 import signal
 import struct
 import subprocess
-import sys
 import time
 import urllib.parse
 import uuid
@@ -37,14 +37,25 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
 
+NOISE_LINE_RE = re.compile(r"^ERROR:\s+logging before google\.Init:.*$", re.IGNORECASE)
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def is_noise_line(line: str) -> bool:
+    return bool(NOISE_LINE_RE.match(line.strip()))
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_ESCAPE_RE.sub("", text)
 
 
 def expand_path(raw: str) -> str:
@@ -88,8 +99,8 @@ class StateStore:
             "config": {
                 "agyBin": os.environ.get("AGY_BIN", "agy"),
                 "model": "",
-                "effort": "",
-                "mode": "default",
+                "effort": "high",
+                "mode": "auto",
                 "skipPermissions": False,
                 "extraFlags": "",
             },
@@ -105,12 +116,18 @@ class StateStore:
                 {
                     "id": sess_id,
                     "projectId": proj_id,
-                    "title": "New Chat",
+                    "title": "New Conversation",
                     "conversationId": "",
                     "status": "idle",
+                    "unread": False,
                     "updatedAt": now_ms(),
                     "messages": [],
                 }
+            ],
+            "automations": [
+                {"id": "auto-git", "title": "Git Durumu & Özet", "prompt": "git status ve son değişiklikleri özetle"},
+                {"id": "auto-review", "title": "Kod İncelemesi", "prompt": "Son değişikliklerdeki olası hataları ve iyileştirmeleri incele"},
+                {"id": "auto-test", "title": "Testleri Çalıştır", "prompt": "Projedeki testleri bulup çalıştır, hata varsa özetle"},
             ],
         }
 
@@ -121,11 +138,13 @@ class StateStore:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict) and "projects" in loaded and "sessions" in loaded:
                     self.data = loaded
-                    # Reset any stale running statuses from prior crash
+                    defaults = self._default_state()
+                    self.data.setdefault("config", defaults["config"])
+                    self.data.setdefault("automations", defaults["automations"])
                     for s in self.data.get("sessions", []):
                         if s.get("status") == "running":
                             s["status"] = "idle"
-                    self.data.setdefault("config", self._default_state()["config"])
+                        s.setdefault("unread", False)
                     return
             except Exception:
                 pass
@@ -178,7 +197,7 @@ class StateStore:
             return True
         return False
 
-    def create_session(self, project_id: str, title: str = "New Chat") -> Dict[str, Any]:
+    def create_session(self, project_id: str, title: str = "New Conversation") -> Dict[str, Any]:
         if not self.get_project(project_id):
             if self.data["projects"]:
                 project_id = self.data["projects"][0]["id"]
@@ -188,13 +207,27 @@ class StateStore:
         sess = {
             "id": f"sess-{uuid.uuid4().hex[:10]}",
             "projectId": project_id,
-            "title": title.strip() or "New Chat",
+            "title": title.strip() or "New Conversation",
             "conversationId": "",
             "status": "idle",
+            "unread": False,
             "updatedAt": now_ms(),
             "messages": [],
         }
         self.data["sessions"].insert(0, sess)
+        self.save()
+        return sess
+
+    def update_session(self, session_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        sess = self.get_session(session_id)
+        if not sess:
+            return None
+        if "title" in patch and str(patch["title"]).strip():
+            sess["title"] = str(patch["title"]).strip()[:80]
+        if "unread" in patch:
+            sess["unread"] = bool(patch["unread"])
+        if "projectId" in patch and self.get_project(str(patch["projectId"])):
+            sess["projectId"] = str(patch["projectId"])
         self.save()
         return sess
 
@@ -216,6 +249,7 @@ class StateStore:
                     "title": s["title"],
                     "conversationId": s.get("conversationId", ""),
                     "status": s.get("status", "idle"),
+                    "unread": bool(s.get("unread", False)),
                     "updatedAt": s.get("updatedAt", 0),
                     "messageCount": len(s.get("messages", [])),
                 }
@@ -309,13 +343,13 @@ class WebSocketConn:
             if masked and mask_key:
                 payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
 
-            if opcode == 0x8:  # Close
+            if opcode == 0x8:
                 await self.close()
                 raise WebSocketClosed()
-            if opcode == 0x9:  # Ping
+            if opcode == 0x9:
                 await self.send_frame(0xA, payload)
                 continue
-            if opcode == 0xA:  # Pong
+            if opcode == 0xA:
                 continue
 
             if first_opcode is None:
@@ -348,7 +382,7 @@ class PtySession:
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         if not HAS_PTY:
-            raise RuntimeError("PTY is only available on Linux/Termux (not Windows).")
+            raise RuntimeError("PTY is only available on Linux/Termux.")
         self._loop = loop
         master_fd, slave_fd = pty.openpty()
         self.master_fd = master_fd
@@ -479,19 +513,11 @@ class PtySession:
 
 
 # ---------------------------------------------------------------------------
-# Chat Runner (`agy -p --output-format stream-json` with text fallback)
+# Stream-JSON Normalizer & CLI Helpers
 # ---------------------------------------------------------------------------
 
 
-NOISE_LINE_RE = re.compile(r"^ERROR:\s+logging before google\.Init:.*$", re.IGNORECASE)
-
-
-def is_noise_line(line: str) -> bool:
-    return bool(NOISE_LINE_RE.match(line.strip()))
-
-
 def _extract_nested_text(obj: Any, depth: int = 0) -> str:
-    """Recursively extracts assistant text from diverse CLI stream-json payloads."""
     if depth > 6 or obj is None:
         return ""
     if isinstance(obj, str):
@@ -499,7 +525,6 @@ def _extract_nested_text(obj: Any, depth: int = 0) -> str:
     if isinstance(obj, list):
         return "".join(_extract_nested_text(item, depth + 1) for item in obj)
     if isinstance(obj, dict):
-        # Skip echoed user messages or tool inputs
         role = str(obj.get("role") or "").lower()
         if role == "user":
             return ""
@@ -519,11 +544,6 @@ def _extract_nested_text(obj: Any, depth: int = 0) -> str:
 
 
 def extract_stream_event(raw_line: str) -> Dict[str, Any]:
-    """
-    Normalizes an NDJSON line emitted by `agy --output-format stream-json`
-    into a unified event dict: {kind, text, conversationId, toolName, toolArgs}.
-    Falls back to plain text delta if the line is not JSON.
-    """
     stripped = raw_line.strip()
     if not stripped or is_noise_line(stripped):
         return {"kind": "noop"}
@@ -555,12 +575,10 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     if role == "user" or ev_type in ("user", "user_message", "init", "session", "start", "ping"):
         return {"kind": "meta", "conversationId": conv_id} if conv_id else {"kind": "noop"}
 
-    # Thinking / reasoning events
     if ev_type in ("thought", "thinking", "reasoning", "thought_delta", "thinking_delta"):
         text = obj.get("text") or obj.get("delta") or obj.get("content") or obj.get("thinking") or ""
         return {"kind": "thought", "text": str(text), "conversationId": conv_id}
 
-    # Tool calls
     if ev_type in ("tool_call", "tool_use", "function_call", "tool"):
         name = obj.get("name") or obj.get("tool") or (obj.get("tool_call") or {}).get("name") or "tool"
         args = obj.get("args") or obj.get("input") or obj.get("arguments") or {}
@@ -571,18 +589,14 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
         out = obj.get("output") or obj.get("result") or obj.get("content") or ""
         return {"kind": "tool_result", "toolName": str(name), "text": str(out)[:400], "conversationId": conv_id}
 
-    # Errors
     if ev_type == "error" or ("error" in obj and isinstance(obj["error"], (str, dict)) and obj["error"]):
         err = obj.get("error")
         msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
         return {"kind": "error", "text": msg, "conversationId": conv_id}
 
-    # Final result / summary message
     if ev_type in ("result", "done", "complete", "final", "turn_complete", "response"):
-        text = _extract_nested_text(obj)
-        return {"kind": "result", "text": text, "conversationId": conv_id}
+        return {"kind": "result", "text": _extract_nested_text(obj), "conversationId": conv_id}
 
-    # Streaming text deltas (including nested delta / content / parts / candidates / item / data)
     delta = obj.get("delta")
     if isinstance(delta, dict) and (delta.get("type") == "thinking_delta" or "thinking" in delta):
         return {"kind": "thought", "text": str(delta.get("thinking") or delta.get("text") or ""), "conversationId": conv_id}
@@ -595,6 +609,103 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
         return {"kind": "meta", "conversationId": conv_id}
 
     return {"kind": "noop"}
+
+
+async def run_quick_cmd(cmd: List[str], cwd: Optional[str] = None, timeout: float = 12.0) -> Tuple[int, str, str]:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=cwd,
+            env=build_env(),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        out_lines = [
+            strip_ansi(l)
+            for l in out_b.decode("utf-8", errors="replace").splitlines()
+            if not is_noise_line(l)
+        ]
+        err_lines = [
+            strip_ansi(l)
+            for l in err_b.decode("utf-8", errors="replace").splitlines()
+            if not is_noise_line(l)
+        ]
+        return proc.returncode or 0, "\n".join(out_lines).strip(), "\n".join(err_lines).strip()
+    except Exception as exc:
+        return -1, "", str(exc)
+
+
+async def get_git_summary(cwd: str) -> Dict[str, Any]:
+    if not cwd or not os.path.isdir(cwd):
+        return {"isRepo": False, "files": [], "insertions": 0, "deletions": 0}
+    rc, top, _ = await run_quick_cmd(["git", "rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=5)
+    if rc != 0 or top.strip() != "true":
+        return {"isRepo": False, "files": [], "insertions": 0, "deletions": 0}
+
+    _, status_out, _ = await run_quick_cmd(["git", "status", "--porcelain"], cwd=cwd, timeout=6)
+    _, numstat_out, _ = await run_quick_cmd(["git", "diff", "--numstat"], cwd=cwd, timeout=6)
+    _, staged_numstat, _ = await run_quick_cmd(["git", "diff", "--cached", "--numstat"], cwd=cwd, timeout=6)
+
+    stats_map: Dict[str, List[int]] = {}
+    for blob in (numstat_out, staged_numstat):
+        for line in blob.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                add = int(parts[0]) if parts[0].isdigit() else 0
+                rem = int(parts[1]) if parts[1].isdigit() else 0
+                fname = parts[2]
+                prev = stats_map.get(fname, [0, 0])
+                stats_map[fname] = [prev[0] + add, prev[1] + rem]
+
+    files = []
+    total_add = 0
+    total_del = 0
+    for line in status_out.splitlines():
+        if len(line) < 4:
+            continue
+        code = line[:2].strip() or "M"
+        fname = line[3:].strip().strip('"')
+        add, rem = stats_map.get(fname, [0, 0])
+        total_add += add
+        total_del += rem
+        files.append({"path": fname, "status": code, "insertions": add, "deletions": rem})
+
+    return {
+        "isRepo": True,
+        "files": files,
+        "filesChanged": len(files),
+        "insertions": total_add,
+        "deletions": total_del,
+    }
+
+
+def parse_models_output(raw: str) -> List[Dict[str, str]]:
+    models: List[Dict[str, str]] = []
+    seen = set()
+    for line in raw.splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith("-") or clean.startswith("=") or clean.lower().startswith("available"):
+            continue
+        # Remove leading bullets/markers like "* " or "• "
+        clean = re.sub(r"^[\*\-•>✓\s]+", "", clean).strip()
+        if not clean:
+            continue
+        # First whitespace-separated token is usually the model ID; rest may be description
+        parts = re.split(r"\s{2,}|\t|\s+-\s+|\s+:\s+", clean, maxsplit=1)
+        first = parts[0].strip()
+        desc = parts[1].strip() if len(parts) > 1 else ""
+        # Skip table headers
+        if first.lower() in ("model", "id", "name", "alias", "models"):
+            continue
+        model_id = first.split()[0] if first else ""
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        label = first if len(first) > len(model_id) else model_id
+        models.append({"id": model_id, "label": label, "description": desc})
+    return models
 
 
 class BridgeServer:
@@ -643,7 +754,6 @@ class BridgeServer:
         proj = self.store.get_project(sess["projectId"])
         cwd = proj["path"] if proj and os.path.isdir(proj["path"]) else str(Path.home())
 
-        # Cancel existing turn for this session if still active
         if session_id in self.active_procs:
             await self.cancel_chat_turn(session_id)
 
@@ -654,10 +764,11 @@ class BridgeServer:
             "createdAt": now_ms(),
         }
         sess["messages"].append(user_msg)
-        if sess["title"] in ("New Chat", "Yeni Sohbet", "") and prompt.strip():
+        if sess["title"] in ("New Conversation", "New Chat", "Yeni Sohbet", "") and prompt.strip():
             clean_title = re.sub(r"\s+", " ", prompt.strip())
-            sess["title"] = clean_title[:42] + ("…" if len(clean_title) > 42 else "")
+            sess["title"] = clean_title[:44] + ("…" if len(clean_title) > 44 else "")
         sess["status"] = "running"
+        sess["unread"] = False
         sess["updatedAt"] = now_ms()
         self.store.save()
 
@@ -683,10 +794,13 @@ class BridgeServer:
             base_args += ["--model", cfg["model"]]
         if cfg.get("effort"):
             base_args += ["--effort", cfg["effort"]]
-        if cfg.get("mode") and cfg["mode"] != "default":
-            base_args += ["--mode", cfg["mode"]]
-        if cfg.get("skipPermissions"):
+
+        mode_val = cfg.get("mode", "auto")
+        if mode_val == "yolo" or cfg.get("skipPermissions"):
             base_args += ["--dangerously-skip-permissions"]
+        elif mode_val in ("plan", "accept-edits"):
+            base_args += ["--mode", mode_val]
+
         if cfg.get("extraFlags"):
             try:
                 base_args += shlex.split(cfg["extraFlags"])
@@ -780,7 +894,10 @@ class BridgeServer:
                 await stderr_task
                 rc = await proc.wait()
                 self.active_procs.pop(session_id, None)
-            print(f"[agy-bridge] done rc={rc} text_len={len(''.join(text_parts))} final_len={len(final_result_text)} err_len={len(''.join(stderr_lines))}", flush=True)
+            print(
+                f"[agy-bridge] done rc={rc} text_len={len(''.join(text_parts))} final_len={len(final_result_text)}",
+                flush=True,
+            )
             return rc
 
         try:
@@ -790,7 +907,6 @@ class BridgeServer:
                 rc = await _execute(base_args)
             err_blob = "".join(stderr_lines)
 
-            # Unconditional fallback to plain `agy -p` whenever stream-json produced no text
             if not text_parts and not final_result_text:
                 if self.stream_json_supported:
                     self.stream_json_supported = False
@@ -802,6 +918,8 @@ class BridgeServer:
                     minimal_cmd = [agy_bin, "-p", prompt]
                     if sess.get("conversationId"):
                         minimal_cmd += ["--conversation", sess["conversationId"]]
+                    if cfg.get("model"):
+                        minimal_cmd += ["--model", cfg["model"]]
                     rc = await _execute(minimal_cmd)
                     err_blob = "".join(stderr_lines)
 
@@ -815,6 +933,15 @@ class BridgeServer:
                 else:
                     full_text = "(Yanıt boş döndü)"
 
+            git_sum = await get_git_summary(cwd)
+            diff_badge = None
+            if git_sum.get("isRepo") and git_sum.get("filesChanged", 0) > 0:
+                diff_badge = {
+                    "filesChanged": git_sum["filesChanged"],
+                    "insertions": git_sum["insertions"],
+                    "deletions": git_sum["deletions"],
+                }
+
             assistant_msg = {
                 "id": assistant_id,
                 "role": "assistant",
@@ -822,6 +949,7 @@ class BridgeServer:
                 "thoughts": "".join(thought_parts).strip(),
                 "toolCalls": tool_calls,
                 "workedMs": worked_ms,
+                "diffSummary": diff_badge,
                 "createdAt": now_ms(),
             }
             sess["messages"].append(assistant_msg)
@@ -837,42 +965,16 @@ class BridgeServer:
                     "message": assistant_msg,
                 }
             )
-        except FileNotFoundError:
-            worked_ms = int((time.monotonic() - start_t) * 1000)
-            err_msg = (
-                f"⚠️ `{agy_bin}` komutu Termux PATH içinde bulunamadı.\n\n"
-                "Ayarlar'dan (`⚙`) `agy` yolunu kontrol et veya canlı **Terminal** sekmesinde `which agy` çalıştır."
-            )
-            assistant_msg = {
-                "id": assistant_id,
-                "role": "assistant",
-                "text": err_msg,
-                "thoughts": "",
-                "toolCalls": [],
-                "workedMs": worked_ms,
-                "createdAt": now_ms(),
-            }
-            sess["messages"].append(assistant_msg)
-            sess["status"] = "idle"
-            sess["updatedAt"] = now_ms()
-            self.store.save()
-            await self.broadcast_chat(
-                {
-                    "type": "turn_done",
-                    "sessionId": session_id,
-                    "title": sess["title"],
-                    "message": assistant_msg,
-                }
-            )
         except Exception as exc:
             worked_ms = int((time.monotonic() - start_t) * 1000)
             assistant_msg = {
                 "id": assistant_id,
                 "role": "assistant",
-                "text": f"⚠️ Beklenmeyen hata: `{exc}`",
+                "text": f"⚠️ Hata: `{exc}`",
                 "thoughts": "",
                 "toolCalls": [],
                 "workedMs": worked_ms,
+                "diffSummary": None,
                 "createdAt": now_ms(),
             }
             sess["messages"].append(assistant_msg)
@@ -931,12 +1033,10 @@ class BridgeServer:
             path = parsed.path
             query = urllib.parse.parse_qs(parsed.query)
 
-            # CORS preflight
             if method == "OPTIONS":
                 await self._send_http(writer, 204, b"", "text/plain")
                 return
 
-            # WebSocket upgrade
             if headers.get("upgrade", "").lower() == "websocket":
                 if not self._check_auth(headers, query):
                     await self._send_http(writer, 401, b'{"error":"Unauthorized"}', "application/json")
@@ -944,11 +1044,9 @@ class BridgeServer:
                 await self._handle_websocket(reader, writer, path, query, headers)
                 return
 
-            # Read request body
             content_length = int(headers.get("content-length", "0") or "0")
             body = await reader.readexactly(content_length) if content_length > 0 else b""
 
-            # API routes require auth if token is set
             if path.startswith("/api/"):
                 if path != "/api/health" and not self._check_auth(headers, query):
                     await self._send_json(writer, 401, {"error": "Unauthorized"})
@@ -956,7 +1054,6 @@ class BridgeServer:
                 await self._handle_api(writer, method, path, query, body)
                 return
 
-            # Static UI fallback
             await self._handle_static(writer, path)
         except Exception:
             try:
@@ -978,7 +1075,6 @@ class BridgeServer:
             400: "Bad Request",
             401: "Unauthorized",
             404: "Not Found",
-            405: "Method Not Allowed",
             500: "Internal Server Error",
         }
         reason = reasons.get(status, "OK")
@@ -987,7 +1083,7 @@ class BridgeServer:
             f"Content-Type: {content_type}\r\n"
             f"Content-Length: {len(body)}\r\n"
             "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+            "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"
             "Access-Control-Allow-Headers: Content-Type, Authorization, X-Agy-Token\r\n"
             "Cache-Control: no-store\r\n"
             "Connection: close\r\n\r\n"
@@ -1002,11 +1098,7 @@ class BridgeServer:
 
     async def _handle_static(self, writer: asyncio.StreamWriter, path: str) -> None:
         if not self.ui_dir or not self.ui_dir.is_dir():
-            await self._send_json(
-                writer,
-                200,
-                {"name": "AGY Remote Termux Bridge", "version": VERSION, "status": "ok"},
-            )
+            await self._send_json(writer, 200, {"name": "AGY Remote Bridge", "version": VERSION, "status": "ok"})
             return
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
         target = (self.ui_dir / rel).resolve()
@@ -1060,6 +1152,7 @@ class BridgeServer:
                     "config": self.store.config,
                     "projects": self.store.data["projects"],
                     "sessions": self.store.session_summaries(),
+                    "automations": self.store.data.get("automations", []),
                 },
             )
             return
@@ -1074,6 +1167,67 @@ class BridgeServer:
                     self.store.config[k] = payload[k]
             self.store.save()
             await self._send_json(writer, 200, self.store.config)
+            return
+
+        if method == "GET" and path == "/api/models":
+            agy_bin = self._resolve_agy_bin()
+            rc, out, err = await run_quick_cmd([agy_bin, "models"], timeout=12)
+            parsed = parse_models_output(out)
+            await self._send_json(writer, 200, {"models": parsed, "raw": out, "error": err if rc != 0 else ""})
+            return
+
+        if method == "GET" and path == "/api/plugins":
+            agy_bin = self._resolve_agy_bin()
+            _, mcp_out, _ = await run_quick_cmd([agy_bin, "mcp", "list"], timeout=12)
+            _, plug_out, _ = await run_quick_cmd([agy_bin, "plugin", "list"], timeout=12)
+            _, ag_out, _ = await run_quick_cmd([agy_bin, "agents"], timeout=12)
+            await self._send_json(writer, 200, {"mcp": mcp_out, "plugins": plug_out, "agents": ag_out})
+            return
+
+        if method == "GET" and path == "/api/automations":
+            await self._send_json(writer, 200, {"automations": self.store.data.get("automations", [])})
+            return
+
+        if method == "POST" and path == "/api/automations":
+            title = str(payload.get("title", "")).strip()
+            prompt = str(payload.get("prompt", "")).strip()
+            if not title or not prompt:
+                await self._send_json(writer, 400, {"error": "title and prompt required"})
+                return
+            item = {"id": f"auto-{uuid.uuid4().hex[:8]}", "title": title, "prompt": prompt}
+            self.store.data.setdefault("automations", []).append(item)
+            self.store.save()
+            await self._send_json(writer, 201, item)
+            return
+
+        m_auto = re.match(r"^/api/automations/([^/]+)$", path)
+        if method == "DELETE" and m_auto:
+            aid = m_auto.group(1)
+            self.store.data["automations"] = [a for a in self.store.data.get("automations", []) if a["id"] != aid]
+            self.store.save()
+            await self._send_json(writer, 200, {"deleted": True})
+            return
+
+        if method == "GET" and path == "/api/git/status":
+            pid = (query.get("projectId") or [""])[0]
+            proj = self.store.get_project(pid) if pid else (self.store.data["projects"][0] if self.store.data["projects"] else None)
+            cwd = proj["path"] if proj else str(Path.home())
+            await self._send_json(writer, 200, await get_git_summary(cwd))
+            return
+
+        if method == "GET" and path == "/api/git/diff":
+            pid = (query.get("projectId") or [""])[0]
+            file_arg = (query.get("file") or [""])[0]
+            proj = self.store.get_project(pid) if pid else (self.store.data["projects"][0] if self.store.data["projects"] else None)
+            cwd = proj["path"] if proj else str(Path.home())
+            cmd = ["git", "diff", "HEAD"]
+            if file_arg:
+                cmd += ["--", file_arg]
+            rc, diff_out, _ = await run_quick_cmd(cmd, cwd=cwd, timeout=8)
+            if rc != 0 or not diff_out:
+                cmd2 = ["git", "diff"] + (["--", file_arg] if file_arg else [])
+                _, diff_out, _ = await run_quick_cmd(cmd2, cwd=cwd, timeout=8)
+            await self._send_json(writer, 200, {"diff": diff_out[:120000]})
             return
 
         if method == "GET" and path == "/api/projects":
@@ -1102,7 +1256,7 @@ class BridgeServer:
 
         if method == "POST" and path == "/api/sessions":
             proj_id = str(payload.get("projectId", ""))
-            title = str(payload.get("title", "New Chat"))
+            title = str(payload.get("title", "New Conversation"))
             sess = self.store.create_session(proj_id, title)
             await self._send_json(writer, 201, sess)
             return
@@ -1116,6 +1270,13 @@ class BridgeServer:
                     await self._send_json(writer, 404, {"error": "Session not found"})
                     return
                 await self._send_json(writer, 200, sess)
+                return
+            if method == "PATCH":
+                updated = self.store.update_session(sid, payload)
+                if not updated:
+                    await self._send_json(writer, 404, {"error": "Session not found"})
+                    return
+                await self._send_json(writer, 200, updated)
                 return
             if method == "DELETE":
                 await self.cancel_chat_turn(sid)
@@ -1145,15 +1306,25 @@ class BridgeServer:
 
         if method == "GET" and path == "/api/fs/list":
             raw_dir = (query.get("path") or [str(Path.home())])[0]
+            include_files = (query.get("includeFiles") or ["0"])[0] == "1"
             target = Path(expand_path(raw_dir))
             if not target.is_dir():
                 await self._send_json(writer, 400, {"error": f"Not a directory: {target}"})
                 return
             dirs = []
+            files = []
             try:
                 for entry in sorted(target.iterdir(), key=lambda x: x.name.lower()):
-                    if entry.is_dir() and not entry.name.startswith("."):
+                    if entry.name.startswith(".") and entry.name not in (".github", ".env.example"):
+                        continue
+                    if entry.is_dir():
                         dirs.append({"name": entry.name, "path": str(entry)})
+                    elif include_files and entry.is_file():
+                        try:
+                            sz = entry.stat().st_size
+                        except OSError:
+                            sz = 0
+                        files.append({"name": entry.name, "path": str(entry), "size": sz})
             except PermissionError:
                 pass
             await self._send_json(
@@ -1162,26 +1333,24 @@ class BridgeServer:
                 {
                     "path": str(target),
                     "parent": str(target.parent) if target.parent != target else "",
-                    "dirs": dirs[:100],
+                    "dirs": dirs[:120],
+                    "files": files[:150],
                 },
             )
             return
 
-        if method == "GET" and path == "/api/models":
-            agy_bin = self._resolve_agy_bin()
+        if method == "GET" and path == "/api/fs/read":
+            raw_file = (query.get("path") or [""])[0]
+            target = Path(expand_path(raw_file))
+            if not target.is_file():
+                await self._send_json(writer, 404, {"error": "File not found"})
+                return
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    agy_bin,
-                    "models",
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env=build_env(),
-                )
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-                lines = [l.strip() for l in out.decode("utf-8", errors="replace").splitlines() if l.strip()]
-                await self._send_json(writer, 200, {"models": lines})
+                raw_bytes = target.read_bytes()[:131072]
+                content = raw_bytes.decode("utf-8", errors="replace")
+                await self._send_json(writer, 200, {"path": str(target), "name": target.name, "content": content})
             except Exception as exc:
-                await self._send_json(writer, 200, {"models": [], "error": str(exc)})
+                await self._send_json(writer, 500, {"error": str(exc)})
             return
 
         await self._send_json(writer, 404, {"error": f"Unknown route: {method} {path}"})
@@ -1219,13 +1388,7 @@ class BridgeServer:
     async def _ws_chat_loop(self, ws: WebSocketConn) -> None:
         self.chat_clients.add(ws)
         try:
-            await ws.send_json(
-                {
-                    "type": "hello",
-                    "version": VERSION,
-                    "ptySupported": HAS_PTY,
-                }
-            )
+            await ws.send_json({"type": "hello", "version": VERSION, "ptySupported": HAS_PTY})
             while True:
                 opcode, payload = await ws.recv()
                 if opcode != 0x1:

@@ -3,182 +3,275 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#000000">
+  <meta name="theme-color" content="#0D0D0F">
   <title>Antigravity Remote</title>
   <link rel="stylesheet" href="./vendor/xterm.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div id="app" class="app-shell view-chat">
-    <!-- Backdrop for mobile/portrait sidebar drawer -->
-    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+  <div id="app" class="app-shell">
+    <!-- Backdrop for portrait drawers -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
 
-    <!-- LEFT SIDEBAR (Screenshot 1 aesthetic, persistent on wide tablets) -->
-    <aside id="sidebar" class="sidebar" aria-label="Projeler ve Sohbetler">
+    <!-- ============================================================
+         LEFT SIDEBAR (Antigravity 2.0 Desktop, touch-adapted)
+         ============================================================ -->
+    <aside id="sidebar" class="sidebar" aria-label="Kenar çubuğu">
       <div class="sidebar-top">
-        <div class="sidebar-brand">
-          <h1 class="sidebar-title">Termux</h1>
+        <div class="brand-mark" title="Antigravity Remote">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 19L12 4l7 15"/>
+            <path d="M8.5 14h7"/>
+          </svg>
         </div>
-
-        <div class="mode-pill" role="tablist" aria-label="Görünüm Modu">
-          <button id="mode-btn-chat" class="mode-pill-btn is-active" data-view="chat" role="tab" aria-selected="true" title="Sohbet Modu">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-            </svg>
-          </button>
-          <button id="mode-btn-terminal" class="mode-pill-btn" data-view="terminal" role="tab" aria-selected="false" title="Canlı Terminal (PTY)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2" y="4" width="20" height="16" rx="3"/>
-              <polyline points="7 10 10 12.5 7 15"/>
-              <line x1="12.5" y1="15" x2="17" y2="15"/>
-            </svg>
-          </button>
-          <button id="mode-btn-split" class="mode-pill-btn mode-split-only" data-view="split" role="tab" aria-selected="false" title="Bölünmüş Tablet Görünümü">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2.5"/>
-              <line x1="12" y1="4" x2="12" y2="20"/>
-            </svg>
-          </button>
-        </div>
-
-        <button id="btn-sidebar-close" class="circle-btn sidebar-close-btn" aria-label="Menüyü kapat">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="5" y1="7" x2="19" y2="7"/>
-            <line x1="5" y1="12" x2="19" y2="12"/>
-            <line x1="5" y1="17" x2="19" y2="17"/>
+        <button id="btn-sidebar-collapse" class="icon-btn" title="Kenar çubuğunu gizle" aria-label="Kenar çubuğunu gizle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+            <line x1="9" y1="4" x2="9" y2="20"/>
+          </svg>
+        </button>
+        <div class="spacer"></div>
+        <button id="btn-search-toggle" class="icon-btn" title="Sohbetlerde ara" aria-label="Ara">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="16.5" y1="16.5" x2="21" y2="21"/>
           </svg>
         </button>
       </div>
 
-      <div class="sidebar-scroll" id="project-tree">
+      <div id="sidebar-search-wrap" class="sidebar-search-wrap" hidden>
+        <input id="sidebar-search-input" type="search" placeholder="Sohbet ara..." autocomplete="off">
+      </div>
+
+      <button id="btn-new-chat" class="new-conv-btn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="12" y1="5" x2="12" y2="19"/>
+          <line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        <span>New Conversation</span>
+      </button>
+
+      <nav class="sidebar-nav">
+        <button id="nav-automations" class="nav-row" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15.5 14"/>
+          </svg>
+          <span>Automations</span>
+        </button>
+        <button id="nav-plugins" class="nav-row" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <span>Plugins &amp; MCP</span>
+        </button>
+      </nav>
+
+      <!-- Workspace / Project Switcher -->
+      <div class="workspace-picker-wrap">
+        <button id="btn-workspace-picker" class="workspace-pill" type="button" title="Çalışma klasörü seç">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span id="sidebar-active-workspace">home</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+        <button id="btn-add-project" class="icon-btn icon-btn-sm" title="Yeni klasör ekle" aria-label="Klasör ekle">+</button>
+      </div>
+
+      <!-- Conversations List (Unread / Idle matching Antigravity 2.0) -->
+      <div id="conversation-list" class="conversation-list">
         <!-- Populated dynamically -->
       </div>
 
-      <div class="sidebar-add-project">
-        <button id="btn-add-project" class="add-project-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M12 5v14M5 12h14"/>
-          </svg>
-          <span>Klasör / Proje Ekle</span>
-        </button>
-      </div>
-
       <div class="sidebar-footer">
-        <button id="btn-open-settings" class="circle-btn circle-btn-lg" aria-label="Ayarlar">
+        <button id="btn-open-settings" class="nav-row footer-settings-btn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
-        </button>
-
-        <button id="btn-new-chat" class="new-chat-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-          </svg>
-          <span>New Chat</span>
+          <span>Settings</span>
+          <span id="sidebar-conn-dot" class="conn-dot"></span>
         </button>
       </div>
     </aside>
 
-    <!-- MAIN CONTENT WORKSPACE -->
-    <div class="main-area">
-      <!-- TOP BAR (Screenshot 2 aesthetic) -->
+    <!-- ============================================================
+         MAIN CENTER CANVAS (Antigravity 2.0 Chat)
+         ============================================================ -->
+    <main class="main-area">
       <header class="topbar">
-        <button id="btn-sidebar-open" class="circle-btn" aria-label="Menüyü aç">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="5" y1="7" x2="19" y2="7"/>
-            <line x1="5" y1="12" x2="19" y2="12"/>
-            <line x1="5" y1="17" x2="19" y2="17"/>
-          </svg>
-        </button>
-
-        <div class="topbar-center">
-          <div id="topbar-session-title" class="topbar-title">New Chat</div>
-          <div id="topbar-project-name" class="topbar-subtitle">termux</div>
+        <div class="topbar-left">
+          <button id="btn-sidebar-open" class="icon-btn" aria-label="Menü">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <line x1="4" y1="7" x2="20" y2="7"/>
+              <line x1="4" y1="12" x2="20" y2="12"/>
+              <line x1="4" y1="17" x2="20" y2="17"/>
+            </svg>
+          </button>
+          <button id="btn-rename-title" class="topbar-title-btn" type="button" title="Yeniden adlandır">
+            <span id="topbar-session-title">New Conversation</span>
+          </button>
         </div>
 
-        <button id="btn-quick-toggle-view" class="circle-btn" aria-label="Terminal / Sohbet Geçişi" title="Canlı Terminal / Sohbet">
-          <svg id="topbar-right-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.5" y="4.5" width="19" height="15" rx="3"/>
-            <polyline points="7.5 10 10.5 12.5 7.5 15"/>
-            <line x1="13" y1="15" x2="17" y2="15"/>
-          </svg>
-        </button>
+        <div class="topbar-right">
+          <button id="status-pill" class="conn-pill" type="button" hidden>
+            <span id="status-spinner" class="mini-spinner"></span>
+            <span id="status-pill-text">Connecting</span>
+          </button>
+
+          <button id="btn-toggle-terminal" class="icon-btn" title="Canlı Terminal (PTY)" aria-label="Terminal">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+              <polyline points="8 10 11 12.5 8 15"/>
+              <line x1="13" y1="15" x2="17" y2="15"/>
+            </svg>
+          </button>
+
+          <button id="btn-toggle-aux" class="icon-btn" title="Yan Panel (Changes / Files / Terminal)" aria-label="Yan panel">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+              <line x1="15" y1="4" x2="15" y2="20"/>
+            </svg>
+          </button>
+
+          <button id="btn-more-menu" class="icon-btn" title="Diğer işlemler" aria-label="Diğer">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="5.5" r="1.6"/>
+              <circle cx="12" cy="12" r="1.6"/>
+              <circle cx="12" cy="18.5" r="1.6"/>
+            </svg>
+          </button>
+        </div>
       </header>
 
-      <!-- FLOATING CONNECTION PILL (Screenshot 2: "Connecting") -->
-      <div id="status-pill-wrap" class="status-pill-wrap">
-        <button id="status-pill" class="status-pill" type="button">
-          <span class="status-spinner" id="status-spinner"></span>
-          <span id="status-pill-text">Connecting</span>
-        </button>
+      <!-- More Menu Popover -->
+      <div id="more-popover" class="popover-menu top-right-popover" hidden>
+        <button type="button" class="popover-item" data-more="rename">Sohbeti Yeniden Adlandır</button>
+        <button type="button" class="popover-item" data-more="changes">Değişen Dosyaları İncele</button>
+        <button type="button" class="popover-item" data-more="start-bridge">Termux Köprüsünü Başlat</button>
+        <button type="button" class="popover-item" data-more="open-termux">Termux'u Aç</button>
+        <button type="button" class="popover-item is-danger" data-more="delete-chat">Bu Sohbeti Sil</button>
       </div>
 
-      <!-- DUAL WORKSPACE: CHAT PANE + LIVE TERMINAL PANE -->
-      <div class="workspace-panes">
-        <!-- CHAT PANE -->
-        <section id="pane-chat" class="pane pane-chat">
-          <div id="chat-messages" class="chat-messages">
-            <!-- Empty state or messages -->
+      <!-- Chat Stream -->
+      <div id="chat-messages" class="chat-messages">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- Bottom Antigravity 2.0 Composer Card -->
+      <div class="composer-area">
+        <!-- Floating Popovers anchored above Composer -->
+        <div id="plus-popover" class="popover-menu composer-popover-left" hidden>
+          <div class="popover-head">Hızlı Komutlar &amp; Bağlam</div>
+          <div class="chip-grid">
+            <button type="button" class="chip-btn" data-insert="/plan ">/plan</button>
+            <button type="button" class="chip-btn" data-insert="/compact">/compact</button>
+            <button type="button" class="chip-btn" data-insert="/help">/help</button>
+            <button type="button" class="chip-btn" data-insert="/clear">/clear</button>
+          </div>
+          <div class="popover-divider"></div>
+          <button type="button" class="popover-item" data-plus="attach-file">📎 Çalışma Alanından Dosya Ekle (@dosya)</button>
+          <button type="button" class="popover-item" data-plus="open-terminal">⌨️ Canlı agy TUI Terminalini Aç</button>
+          <button type="button" class="popover-item" data-plus="start-bridge">⚡ Termux Köprüsünü Başlat</button>
+        </div>
+
+        <div id="model-popover" class="popover-menu model-popover" hidden>
+          <div class="popover-head-row">
+            <span class="popover-head">Model &amp; Reasoning Effort</span>
+            <button type="button" id="btn-refresh-models" class="mini-link-btn">↻ Yenile</button>
           </div>
 
-          <!-- QUICK ACTIONS POPOVER (+ button) -->
-          <div id="quick-menu" class="quick-menu" hidden>
-            <div class="quick-menu-section">
-              <div class="quick-menu-label">Hızlı Komutlar</div>
-              <div class="quick-chips">
-                <button class="quick-chip" data-insert="/help">/help</button>
-                <button class="quick-chip" data-insert="/plan ">/plan</button>
-                <button class="quick-chip" data-insert="/compact">/compact</button>
-                <button class="quick-chip" data-insert="/model ">/model</button>
-                <button class="quick-chip" data-action="open-terminal">Canlı TUI Aç</button>
-                <button class="quick-chip" data-action="start-bridge">Termux Başlat</button>
-              </div>
-            </div>
-            <div class="quick-menu-section">
-              <div class="quick-menu-label">Ajan Modu</div>
-              <div class="quick-chips">
-                <button class="quick-chip mode-opt" data-mode="accept-edits">Accept Edits</button>
-                <button class="quick-chip mode-opt" data-mode="plan">Plan</button>
-                <button class="quick-chip mode-opt" data-mode="default">Default</button>
-              </div>
-            </div>
+          <div class="effort-segment" role="radiogroup" aria-label="Effort seviyesi">
+            <button type="button" class="effort-opt" data-effort="">Varsayılan</button>
+            <button type="button" class="effort-opt" data-effort="low">Low</button>
+            <button type="button" class="effort-opt" data-effort="medium">Medium</button>
+            <button type="button" class="effort-opt" data-effort="high">High</button>
           </div>
 
-          <!-- BOTTOM COMPOSER WITH AMBIENT AURORA GLOW (Screenshot 2) -->
-          <div class="composer-wrap">
-            <div class="ambient-glow" aria-hidden="true"></div>
-            <div class="composer-bar">
-              <button id="btn-plus" class="circle-btn composer-circle" aria-label="Hızlı işlemler">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+          <div id="model-list" class="model-list">
+            <!-- Populated dynamically from `agy models` + presets -->
+          </div>
+
+          <div class="custom-model-row">
+            <input type="text" id="custom-model-input" placeholder="Özel model ID yaz..." autocomplete="off">
+            <button type="button" id="btn-apply-custom-model" class="mini-apply-btn">Uygula</button>
+          </div>
+        </div>
+
+        <div id="mode-popover" class="popover-menu composer-popover-right" hidden>
+          <div class="popover-head">Onay / Çalışma Modu</div>
+          <button type="button" class="popover-item mode-choice" data-mode="auto">
+            <span><strong>Auto</strong><small>Varsayılan akıllı mod</small></span>
+          </button>
+          <button type="button" class="popover-item mode-choice" data-mode="accept-edits">
+            <span><strong>Accept Edits</strong><small>Dosya düzenlemelerini otomatik onayla</small></span>
+          </button>
+          <button type="button" class="popover-item mode-choice" data-mode="plan">
+            <span><strong>Plan</strong><small>Önce adım adım plan hazırla</small></span>
+          </button>
+          <button type="button" class="popover-item mode-choice" data-mode="yolo">
+            <span><strong>YOLO (Skip Permissions)</strong><small>Tüm araç ve komutları onaysız çalıştır</small></span>
+          </button>
+        </div>
+
+        <div class="composer-card">
+          <textarea
+            id="prompt-input"
+            rows="1"
+            placeholder="Bir şey sor veya ne inşa etmek istediğini yaz..."
+            autocomplete="off"
+            autocorrect="on"
+            spellcheck="false"
+          ></textarea>
+
+          <div class="composer-toolbar">
+            <div class="composer-toolbar-left">
+              <button id="btn-plus" class="tool-icon-btn" type="button" title="Ekle / Slash komutları" aria-label="Ekle">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                   <line x1="12" y1="5" x2="12" y2="19"/>
                   <line x1="5" y1="12" x2="19" y2="12"/>
                 </svg>
               </button>
 
-              <div class="composer-input-pill">
-                <textarea
-                  id="prompt-input"
-                  rows="1"
-                  placeholder="Describe what to build..."
-                  autocomplete="off"
-                  autocorrect="on"
-                  spellcheck="false"
-                ></textarea>
-                <button id="btn-mic" class="mic-btn" type="button" aria-label="Sesli komut">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
-                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                    <line x1="12" y1="19" x2="12" y2="22"/>
-                  </svg>
-                </button>
-              </div>
+              <button id="btn-model-picker" class="composer-pill-btn" type="button" title="Model ve düşünme seviyesini değiştir">
+                <svg class="sparkle-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/>
+                </svg>
+                <span id="composer-model-label">Default Model</span>
+                <span id="composer-effort-badge" class="effort-tag">High</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+            </div>
 
-              <button id="btn-send" class="circle-btn composer-circle send-btn" aria-label="Gönder">
+            <div class="composer-toolbar-right">
+              <button id="btn-mode-picker" class="composer-pill-btn" type="button" title="Çalışma modu">
+                <span class="mode-ring"></span>
+                <span id="composer-mode-label">Auto</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+
+              <button id="btn-mic" class="tool-icon-btn" type="button" title="Sesli giriş" aria-label="Sesli giriş">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                  <line x1="12" y1="19" x2="12" y2="22"/>
+                </svg>
+              </button>
+
+              <button id="btn-send" class="send-circle-btn" type="button" aria-label="Gönder">
                 <svg id="send-icon-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="12" y1="19" x2="12" y2="5"/>
-                  <polyline points="6 11 12 5 18 11"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                  <polyline points="13 6 19 12 13 18"/>
                 </svg>
                 <svg id="send-icon-stop" viewBox="0 0 24 24" fill="currentColor" hidden>
                   <rect x="7" y="7" width="10" height="10" rx="2"/>
@@ -186,70 +279,136 @@
               </button>
             </div>
           </div>
-        </section>
-
-        <!-- LIVE INTERACTIVE TERMINAL (PTY) PANE -->
-        <section id="pane-terminal" class="pane pane-terminal">
-          <div class="term-header">
-            <div class="term-tabs">
-              <button class="term-mode-chip is-active" data-term-mode="agy">agy TUI</button>
-              <button class="term-mode-chip" data-term-mode="agy-continue">agy -c</button>
-              <button class="term-mode-chip" data-term-mode="shell">Termux Shell</button>
-            </div>
-            <div class="term-actions">
-              <button id="btn-term-font-down" class="mini-pill-btn" title="Yazıyı küçült">A-</button>
-              <button id="btn-term-font-up" class="mini-pill-btn" title="Yazıyı büyüt">A+</button>
-              <button id="btn-term-restart" class="mini-pill-btn" title="Oturumu yeniden başlat">↻</button>
-            </div>
-          </div>
-
-          <div id="terminal-container" class="terminal-container"></div>
-
-          <!-- TABLET TOUCH TERMINAL KEY BAR -->
-          <div class="term-keybar" aria-label="Terminal özel tuşları">
-            <button class="tkey" data-seq="\x1b">ESC</button>
-            <button class="tkey" data-seq="\t">TAB</button>
-            <button class="tkey tkey-danger" data-seq="\x03">CTRL+C</button>
-            <button class="tkey" data-seq="\x04">CTRL+D</button>
-            <button class="tkey" data-seq="\x1b[A">↑</button>
-            <button class="tkey" data-seq="\x1b[B">↓</button>
-            <button class="tkey" data-seq="\x1b[D">←</button>
-            <button class="tkey" data-seq="\x1b[C">→</button>
-            <button class="tkey tkey-accent" data-seq="\r">ENTER</button>
-            <button class="tkey" data-seq="/help\r">/help</button>
-            <button class="tkey" data-seq="/model\r">/model</button>
-            <button class="tkey" data-seq="/clear\r">/clear</button>
-            <button class="tkey" data-seq="/compact\r">/compact</button>
-          </div>
-        </section>
+        </div>
       </div>
-    </div>
+    </main>
+
+    <!-- ============================================================
+         RIGHT AUXILIARY PANE (Antigravity 2.0: Terminal, Diffs, Files, MCP)
+         ============================================================ -->
+    <aside id="aux-pane" class="aux-pane" aria-label="Yardımcı panel">
+      <div class="aux-header">
+        <div class="aux-tabs" role="tablist">
+          <button type="button" class="aux-tab is-active" data-aux-tab="terminal">Terminal</button>
+          <button type="button" class="aux-tab" data-aux-tab="changes">Changes <span id="aux-changes-badge" class="tab-badge" hidden>0</span></button>
+          <button type="button" class="aux-tab" data-aux-tab="files">Files</button>
+          <button type="button" class="aux-tab" data-aux-tab="plugins">Plugins</button>
+        </div>
+        <button id="btn-close-aux" class="icon-btn icon-btn-sm" aria-label="Paneli kapat">✕</button>
+      </div>
+
+      <!-- TAB 1: LIVE TERMINAL (PTY + xterm.js) -->
+      <div id="aux-view-terminal" class="aux-view is-active">
+        <div class="aux-subbar">
+          <div class="subbar-pills">
+            <button type="button" class="sub-chip is-active" data-term-mode="agy">agy TUI</button>
+            <button type="button" class="sub-chip" data-term-mode="agy-continue">agy -c</button>
+            <button type="button" class="sub-chip" data-term-mode="shell">Shell</button>
+          </div>
+          <div class="subbar-pills">
+            <button type="button" id="btn-term-font-down" class="sub-chip">A-</button>
+            <button type="button" id="btn-term-font-up" class="sub-chip">A+</button>
+            <button type="button" id="btn-term-restart" class="sub-chip" title="Yeniden başlat">↻</button>
+          </div>
+        </div>
+        <div id="terminal-container" class="terminal-container"></div>
+        <div class="term-keybar">
+          <button class="tkey" data-seq="\x1b">ESC</button>
+          <button class="tkey" data-seq="\t">TAB</button>
+          <button class="tkey tkey-danger" data-seq="\x03">CTRL+C</button>
+          <button class="tkey" data-seq="\x04">CTRL+D</button>
+          <button class="tkey" data-seq="\x1b[A">↑</button>
+          <button class="tkey" data-seq="\x1b[B">↓</button>
+          <button class="tkey" data-seq="\x1b[D">←</button>
+          <button class="tkey" data-seq="\x1b[C">→</button>
+          <button class="tkey tkey-accent" data-seq="\r">ENTER</button>
+          <button class="tkey" data-seq="/help\r">/help</button>
+          <button class="tkey" data-seq="/model\r">/model</button>
+          <button class="tkey" data-seq="/clear\r">/clear</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: FILES CHANGED / GIT DIFF REVIEW -->
+      <div id="aux-view-changes" class="aux-view">
+        <div class="aux-subbar">
+          <span id="changes-summary-text" class="subbar-label">Git durumu</span>
+          <button type="button" id="btn-refresh-changes" class="sub-chip">↻ Yenile</button>
+        </div>
+        <div id="changes-file-list" class="aux-scroll-list"></div>
+        <div id="diff-viewer" class="diff-viewer" hidden></div>
+      </div>
+
+      <!-- TAB 3: WORKSPACE FILES -->
+      <div id="aux-view-files" class="aux-view">
+        <div class="aux-subbar">
+          <span id="files-current-path" class="subbar-label mono">~</span>
+          <button type="button" id="btn-files-up" class="sub-chip">⬆ Üst</button>
+        </div>
+        <div id="workspace-files-list" class="aux-scroll-list"></div>
+        <div id="file-preview-box" class="file-preview-box" hidden>
+          <div class="file-preview-head">
+            <span id="file-preview-name" class="mono"></span>
+            <div class="subbar-pills">
+              <button type="button" id="btn-attach-preview-file" class="sub-chip is-active">@ Ekle</button>
+              <button type="button" id="btn-close-file-preview" class="sub-chip">Kapat</button>
+            </div>
+          </div>
+          <pre id="file-preview-code"></pre>
+        </div>
+      </div>
+
+      <!-- TAB 4: PLUGINS / MCP / AGENTS -->
+      <div id="aux-view-plugins" class="aux-view">
+        <div class="aux-subbar">
+          <span class="subbar-label">Termux MCP, Plugins &amp; Agents</span>
+          <button type="button" id="btn-refresh-plugins" class="sub-chip">↻ Yenile</button>
+        </div>
+        <div id="plugins-content" class="aux-scroll-list plugins-content"></div>
+      </div>
+    </aside>
   </div>
 
-  <!-- TOAST ("Copied" like Screenshot 1) -->
+  <!-- TOAST -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- AUTOMATIONS MODAL -->
+  <dialog id="automations-dialog" class="glass-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Automations &amp; Hızlı Görevler</h2>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-dialog="automations-dialog">✕</button>
+      </div>
+      <div class="dialog-body">
+        <div id="automations-list" class="automations-list"></div>
+        <form id="add-automation-form" class="add-auto-form">
+          <input type="text" id="auto-title-input" placeholder="Başlık (Örn: Build &amp; Test)" required>
+          <input type="text" id="auto-prompt-input" placeholder="Çalıştırılacak prompt..." required>
+          <button type="submit" class="primary-btn">Ekle</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
 
   <!-- SETTINGS MODAL -->
   <dialog id="settings-dialog" class="glass-dialog">
     <form method="dialog" class="dialog-inner" id="settings-form">
       <div class="dialog-header">
-        <h2>Ayarlar & Termux Köprüsü</h2>
-        <button type="button" class="circle-btn circle-btn-sm" id="btn-close-settings" aria-label="Kapat">✕</button>
+        <h2>Ayarlar &amp; Termux Köprüsü</h2>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-dialog="settings-dialog">✕</button>
       </div>
-
       <div class="dialog-body">
-        <div class="bridge-status-card">
-          <div class="bridge-status-info">
-            <span class="status-dot" id="settings-bridge-dot"></span>
+        <div class="bridge-card">
+          <div class="bridge-card-row">
+            <span class="conn-dot" id="settings-bridge-dot"></span>
             <div>
-              <div id="settings-bridge-label" class="bridge-label">Bağlantı kontrol ediliyor...</div>
-              <div id="settings-bridge-sub" class="bridge-sub">http://127.0.0.1:8787</div>
+              <div id="settings-bridge-label" class="bridge-title">Bağlantı kontrol ediliyor...</div>
+              <div id="settings-bridge-sub" class="bridge-sub mono">http://127.0.0.1:8787</div>
             </div>
           </div>
-          <div class="bridge-btn-row">
-            <button type="button" id="btn-termux-start" class="primary-pill-btn">Termux Başlat</button>
-            <button type="button" id="btn-termux-stop" class="ghost-pill-btn">Durdur</button>
-            <button type="button" id="btn-termux-open" class="ghost-pill-btn">Termux Aç</button>
+          <div class="bridge-actions">
+            <button type="button" id="btn-termux-start" class="primary-btn">Termux Başlat</button>
+            <button type="button" id="btn-termux-stop" class="ghost-btn">Durdur</button>
+            <button type="button" id="btn-termux-open" class="ghost-btn">Termux Aç</button>
           </div>
         </div>
 
@@ -259,87 +418,54 @@
         </label>
 
         <label class="field">
-          <span>Erişim Token / PIN (Opsiyonel)</span>
+          <span>Token / PIN (Opsiyonel)</span>
           <input type="password" id="cfg-bridge-token" placeholder="Yerel bağlantı için boş bırak">
         </label>
 
         <div class="field-row">
           <label class="field">
-            <span>agy Komutu / Yolu</span>
+            <span>agy Komutu</span>
             <input type="text" id="cfg-agy-bin" placeholder="agy">
           </label>
           <label class="field">
-            <span>Model (Boş = Varsayılan)</span>
-            <input type="text" id="cfg-model" placeholder="Örn: gemini-pro">
+            <span>Ek CLI Bayrakları</span>
+            <input type="text" id="cfg-extra-flags" placeholder="Opsiyonel">
           </label>
         </div>
-
-        <div class="field-row">
-          <label class="field">
-            <span>Düşünme Seviyesi (Effort)</span>
-            <select id="cfg-effort">
-              <option value="low">Low</option>
-              <option value="medium" selected>Medium</option>
-              <option value="high">High</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Çalışma Modu</span>
-            <select id="cfg-mode">
-              <option value="accept-edits">Accept Edits</option>
-              <option value="plan">Plan</option>
-              <option value="default">Default</option>
-            </select>
-          </label>
-        </div>
-
-        <label class="toggle-field">
-          <div>
-            <div class="toggle-title">Otomatik İzin Onayı (YOLO)</div>
-            <div class="toggle-desc"><code>--dangerously-skip-permissions</code> bayrağını ekler</div>
-          </div>
-          <input type="checkbox" id="cfg-skip-perms">
-        </label>
       </div>
-
       <div class="dialog-footer">
-        <button type="button" id="btn-cancel-settings" class="ghost-pill-btn">Vazgeç</button>
-        <button type="submit" class="primary-pill-btn">Kaydet ve Bağlan</button>
+        <button type="button" class="ghost-btn" data-close-dialog="settings-dialog">Vazgeç</button>
+        <button type="submit" class="primary-btn">Kaydet ve Bağlan</button>
       </div>
     </form>
   </dialog>
 
-  <!-- ADD PROJECT / DIRECTORY BROWSER MODAL -->
+  <!-- WORKSPACE / PROJECT PICKER MODAL -->
   <dialog id="project-dialog" class="glass-dialog">
     <form method="dialog" class="dialog-inner" id="project-form">
       <div class="dialog-header">
-        <h2>Termux Proje Klasörü Ekle</h2>
-        <button type="button" class="circle-btn circle-btn-sm" id="btn-close-project" aria-label="Kapat">✕</button>
+        <h2>Çalışma Alanları (Workspace)</h2>
+        <button type="button" class="icon-btn icon-btn-sm" data-close-dialog="project-dialog">✕</button>
       </div>
-
       <div class="dialog-body">
+        <div id="saved-projects-list" class="saved-projects-list"></div>
+        <div class="popover-divider"></div>
         <label class="field">
-          <span>Klasör Yolu</span>
-          <div class="inline-input-row">
+          <span>Yeni Termux Klasörü Ekle</span>
+          <div class="inline-row">
             <input type="text" id="proj-path-input" placeholder="/data/data/com.termux/files/home/proje" required>
-            <button type="button" id="btn-browse-dir" class="ghost-pill-btn">Listele</button>
+            <button type="button" id="btn-browse-dir" class="ghost-btn">Listele</button>
           </div>
-        </label>
-        <label class="field">
-          <span>Proje Adı (Opsiyonel)</span>
-          <input type="text" id="proj-name-input" placeholder="Otomatik klasör adından alınır">
         </label>
         <div id="dir-browser-list" class="dir-browser-list"></div>
       </div>
-
       <div class="dialog-footer">
-        <button type="button" id="btn-cancel-project" class="ghost-pill-btn">Vazgeç</button>
-        <button type="submit" class="primary-pill-btn">Proje Ekle</button>
+        <button type="button" class="ghost-btn" data-close-dialog="project-dialog">Kapat</button>
+        <button type="submit" class="primary-btn">Klasörü Ekle</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Bundled xterm.js (official xterm populated in CI build; local fallback included) -->
   <script src="./vendor/xterm.js"></script>
   <script src="./vendor/addon-fit.js"></script>
   <script src="./app.js"></script>

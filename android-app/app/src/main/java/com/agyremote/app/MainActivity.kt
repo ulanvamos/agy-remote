@@ -67,9 +67,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val bgDark = Color.parseColor("#0D0D0F")
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
+        window.statusBarColor = bgDark
+        window.navigationBarColor = bgDark
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -79,11 +80,11 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(bgDark)
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(bgDark)
             overScrollMode = WebView.OVER_SCROLL_NEVER
         }
 
@@ -160,12 +161,15 @@ class MainActivity : AppCompatActivity() {
                 webView.evaluateJavascript(
                     """
                     (function(){
+                      var pop = document.querySelector('.popover-menu:not([hidden])');
+                      if (pop) { pop.hidden = true; return 'handled'; }
                       var dlg = document.querySelector('dialog[open]');
                       if (dlg) { dlg.close(); return 'handled'; }
                       var app = document.getElementById('app');
-                      if (app && app.classList.contains('sidebar-open')) {
+                      if (app && (app.classList.contains('sidebar-open') || (window.innerWidth <= 1020 && app.classList.contains('aux-open')))) {
                         app.classList.remove('sidebar-open');
-                        var bd = document.getElementById('sidebar-backdrop');
+                        if (window.innerWidth <= 1020) app.classList.remove('aux-open');
+                        var bd = document.getElementById('drawer-backdrop');
                         if (bd) bd.hidden = true;
                         return 'handled';
                       }
