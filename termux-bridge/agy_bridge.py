@@ -88,8 +88,8 @@ class StateStore:
             "config": {
                 "agyBin": os.environ.get("AGY_BIN", "agy"),
                 "model": "",
-                "effort": "medium",
-                "mode": "accept-edits",
+                "effort": "",
+                "mode": "default",
                 "skipPermissions": False,
                 "extraFlags": "",
             },
@@ -483,6 +483,13 @@ class PtySession:
 # ---------------------------------------------------------------------------
 
 
+NOISE_LINE_RE = re.compile(r"^ERROR:\s+logging before google\.Init:.*$", re.IGNORECASE)
+
+
+def is_noise_line(line: str) -> bool:
+    return bool(NOISE_LINE_RE.match(line.strip()))
+
+
 def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     """
     Normalizes an NDJSON line emitted by `agy --output-format stream-json`
@@ -490,7 +497,7 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
     Falls back to plain text delta if the line is not JSON.
     """
     stripped = raw_line.strip()
-    if not stripped:
+    if not stripped or is_noise_line(stripped):
         return {"kind": "noop"}
     if not stripped.startswith("{"):
         return {"kind": "delta", "text": raw_line}
@@ -530,7 +537,7 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
         return {"kind": "tool_result", "toolName": str(name), "text": str(out)[:400], "conversationId": conv_id}
 
     # Errors
-    if ev_type == "error" or "error" in obj and isinstance(obj["error"], (str, dict)):
+    if ev_type == "error" or ("error" in obj and isinstance(obj["error"], (str, dict))):
         err = obj.get("error")
         msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
         return {"kind": "error", "text": msg, "conversationId": conv_id}
@@ -550,27 +557,28 @@ def extract_stream_event(raw_line: str) -> Dict[str, Any]:
         if "text" in delta:
             return {"kind": "delta", "text": str(delta["text"]), "conversationId": conv_id}
 
-    if ev_type in ("message", "assistant", "text", "content", "chunk", "delta"):
-        # Handle nested content blocks (list of {type: text/thinking/tool_use})
-        content = obj.get("content")
-        if content is None and isinstance(obj.get("message"), dict):
-            content = obj["message"].get("content")
-        if isinstance(content, str):
-            return {"kind": "delta", "text": content, "conversationId": conv_id}
-        if isinstance(content, list):
-            parts = []
-            for block in content:
-                if isinstance(block, dict):
-                    if block.get("type") == "text" and block.get("text"):
-                        parts.append(str(block["text"]))
-                    elif block.get("text"):
-                        parts.append(str(block["text"]))
-                elif isinstance(block, str):
-                    parts.append(block)
-            if parts:
-                return {"kind": "delta", "text": "".join(parts), "conversationId": conv_id}
-        if isinstance(obj.get("text"), str):
-            return {"kind": "delta", "text": obj["text"], "conversationId": conv_id}
+    # Handle content / message / parts blocks across CLI versions
+    content = obj.get("content")
+    if content is None and isinstance(obj.get("message"), dict):
+        content = obj["message"].get("content")
+    if content is None and isinstance(obj.get("parts"), list):
+        content = obj.get("parts")
+    if isinstance(content, str) and content:
+        return {"kind": "delta", "text": content, "conversationId": conv_id}
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                if block.get("text"):
+                    parts.append(str(block["text"]))
+            elif isinstance(block, str):
+                parts.append(block)
+        if parts:
+            return {"kind": "delta", "text": "".join(parts), "conversationId": conv_id}
+    if isinstance(obj.get("text"), str) and obj["text"]:
+        return {"kind": "delta", "text": obj["text"], "conversationId": conv_id}
+    if isinstance(obj.get("response"), str) and obj["response"]:
+        return {"kind": "delta", "text": obj["response"], "conversationId": conv_id}
 
     if conv_id:
         return {"kind": "meta", "conversationId": conv_id}
@@ -699,7 +707,9 @@ class BridgeServer:
                     line = await proc.stderr.readline()
                     if not line:
                         break
-                    stderr_lines.append(line.decode("utf-8", errors="replace"))
+                    decoded = line.decode("utf-8", errors="replace")
+                    if not is_noise_line(decoded):
+                        stderr_lines.append(decoded)
 
             stderr_task = asyncio.create_task(_read_stderr())
             assert proc.stdout is not None
@@ -756,12 +766,19 @@ class BridgeServer:
 
         try:
             rc = await _execute(cmd_json)
-            # If agy version does not accept --output-format stream-json, retry plain
             err_blob = "".join(stderr_lines)
-            if rc != 0 and not text_parts and ("output-format" in err_blob or "unknown flag" in err_blob.lower()):
+            # Fallback to plain `agy -p` if stream-json or optional flags aren't supported
+            if not text_parts and not final_result_text and (rc != 0 or err_blob.strip()):
                 stderr_lines.clear()
                 rc = await _execute(base_args)
                 err_blob = "".join(stderr_lines)
+                if not text_parts and not final_result_text and rc != 0:
+                    stderr_lines.clear()
+                    minimal_cmd = [agy_bin, "-p", prompt]
+                    if sess.get("conversationId"):
+                        minimal_cmd += ["--conversation", sess["conversationId"]]
+                    rc = await _execute(minimal_cmd)
+                    err_blob = "".join(stderr_lines)
 
             worked_ms = int((time.monotonic() - start_t) * 1000)
             full_text = "".join(text_parts).strip() or final_result_text.strip()
