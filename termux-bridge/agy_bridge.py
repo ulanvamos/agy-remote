@@ -45,7 +45,7 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.1.5"
+VERSION = "3.1.6"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"

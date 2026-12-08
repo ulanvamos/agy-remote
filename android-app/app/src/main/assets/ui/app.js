@@ -1053,12 +1053,7 @@
       const needsSignIn = state.connected && state.authSignedIn === false;
       el.chatMessages.innerHTML = `
         <div class="empty-state">
-          <div class="empty-glyph" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path d="M5.5 18.5L11.2 5.7C11.5 5 12.5 5 12.8 5.7L18.5 18.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M9.4 14.5H14.6" stroke="#8EC5FF" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-          </div>
+          <img class="empty-glyph" src="./icon-eclipse.jpg" alt="" aria-hidden="true">
           ${needsSignIn ? `<h2>Sign in to Agy</h2>
           <p>Connect your Google account to access models and services.</p>
           <button type="button" id="btn-empty-google-signin" class="signin-cta-btn">
