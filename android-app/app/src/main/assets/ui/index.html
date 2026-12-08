@@ -572,14 +572,18 @@
           <button type="button" id="btn-wiz-auto-install" class="primary-btn wiz-btn">Otomatik Kur</button>
         </div>
 
-        <!-- Step 4: agy CLI Check -->
+        <!-- Step 4: agy CLI Check & Auto-Install -->
         <div class="wizard-step" id="wiz-step-agy">
           <div class="wiz-badge" id="wiz-badge-agy">4</div>
           <div class="wiz-content">
             <div class="wiz-head">Antigravity CLI (agy)</div>
             <div class="wiz-desc" id="wiz-desc-agy">Köprü bağlandığında otomatik kontrol edilir</div>
+            <pre id="wiz-agy-log" class="wiz-log" hidden></pre>
           </div>
-          <button type="button" id="btn-wiz-open-term" class="ghost-btn wiz-btn" hidden>Terminal Aç</button>
+          <div style="display:flex;gap:6px;align-self:center;flex-shrink:0">
+            <button type="button" id="btn-wiz-install-agy" class="primary-btn wiz-btn" hidden>agy Kur</button>
+            <button type="button" id="btn-wiz-open-term" class="ghost-btn wiz-btn" hidden>Giriş Yap</button>
+          </div>
         </div>
       </div>
 

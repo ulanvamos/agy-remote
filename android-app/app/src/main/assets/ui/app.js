@@ -281,7 +281,7 @@
   // -------------------------------------------------------------------------
 
   const BOOTSTRAP_UNLOCK_CMD =
-    'mkdir -p ~/.termux ~/agy-remote/termux-bridge && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && bash ~/agy-remote/termux-bridge/install.sh && agy-bridge start';
+    'mkdir -p ~/.termux ~/agy-remote/termux-bridge && echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && bash ~/agy-remote/termux-bridge/install.sh && (command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ] || (curl -fsSL https://antigravity.google/cli/install.sh | bash)) && agy-bridge restart';
 
   let wizardDismissed = false;
   let wizardPollTimer = null;
@@ -343,9 +343,10 @@
     document.getElementById("wiz-desc-agy").textContent = !bridgeUp
       ? "Köprü bağlandığında otomatik kontrol edilir."
       : agyFound
-        ? "Antigravity CLI (agy) bulundu ve kullanıma hazır!"
-        : "agy henüz PATH içinde görünmüyor. Uygulama içi terminalden kurabilir veya giriş yapabilirsin.";
-    document.getElementById("btn-wiz-open-term").hidden = !(bridgeUp && !agyFound);
+        ? "Antigravity CLI (agy) kurulu! Henüz giriş yapmadıysan 'Giriş Yap' ile uygulama içi terminalden oturum açabilirsin."
+        : "agy henüz kurulu değil — tek dokunuşla resmi Android sürümünü otomatik indirip kuralım.";
+    document.getElementById("btn-wiz-install-agy").hidden = !(bridgeUp && !agyFound);
+    document.getElementById("btn-wiz-open-term").hidden = !bridgeUp;
 
     const allReady = bridgeUp && agyFound;
     document.getElementById("btn-wiz-done").hidden = !bridgeUp;
@@ -1929,9 +1930,34 @@
     setTimeout(() => nativeBridge()?.openTermux?.(), 350);
   });
 
+  document.getElementById("btn-wiz-install-agy").addEventListener("click", async () => {
+    haptic();
+    const btn = document.getElementById("btn-wiz-install-agy");
+    const desc = document.getElementById("wiz-desc-agy");
+    const logEl = document.getElementById("wiz-agy-log");
+    btn.disabled = true;
+    btn.textContent = "Kuruluyor…";
+    desc.textContent = "Resmi Antigravity CLI (agy) indiriliyor ve kuruluyor…";
+    logEl.hidden = false;
+    logEl.textContent = "curl -fsSL https://antigravity.google/cli/install.sh | bash ...";
+    try {
+      const res = await api("/api/install-agy", { method: "POST" });
+      logEl.textContent = res.output || "Kurulum tamamlandı.";
+      await syncAll();
+      await refreshWizardState();
+      if (res.agyFound) showToast("agy başarıyla kuruldu!");
+    } catch (e) {
+      logEl.textContent = "Hata: " + e.message;
+      showToast("Kurulum hatası — logu kontrol et");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "agy Kur";
+    }
+  });
+
   document.getElementById("btn-wiz-open-term").addEventListener("click", () => {
     el.wizardDialog.close();
-    state.settings.termMode = "shell";
+    state.settings.termMode = "agy";
     saveSettings();
     openAuxPane("terminal");
   });

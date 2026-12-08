@@ -1245,5 +1245,18 @@ html, body {
   flex-direction: column;
   gap: 7px;
 }
+.wiz-log {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: #0d0d12;
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-height: 110px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 .wizard-footer { align-items: center; }
 

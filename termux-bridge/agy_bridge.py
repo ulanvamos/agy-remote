@@ -42,7 +42,7 @@ except ImportError:
     HAS_PTY = False
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-VERSION = "3.0.0"
+VERSION = "3.1.1"
 
 DATA_DIR = Path(os.environ.get("AGY_BRIDGE_DATA", str(Path.home() / ".agy-bridge")))
 STATE_FILE = DATA_DIR / "state.json"
@@ -1231,6 +1231,31 @@ class BridgeServer:
                     self.store.config[k] = payload[k]
             self.store.save()
             await self._send_json(writer, 200, self.store.config)
+            return
+
+        if method == "POST" and path == "/api/install-agy":
+            bash_bin = shutil.which("bash", path=build_env().get("PATH")) or "/data/data/com.termux/files/usr/bin/bash"
+            rc, out, err = await run_quick_cmd(
+                [bash_bin, "-lc", "curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+                cwd=str(Path.home()),
+                timeout=180.0,
+            )
+            agy_path = shutil.which(self.store.config.get("agyBin", "agy"), path=build_env().get("PATH"))
+            if not agy_path:
+                local_agy = Path.home() / ".local" / "bin" / "agy"
+                if local_agy.is_file():
+                    agy_path = str(local_agy)
+            ok = bool(agy_path) or rc == 0
+            await self._send_json(
+                writer,
+                200 if ok else 500,
+                {
+                    "ok": ok,
+                    "agyFound": bool(agy_path),
+                    "agyPath": agy_path or "",
+                    "output": (out + ("\n" + err if err else "")).strip(),
+                },
+            )
             return
 
         if method == "GET" and path == "/api/models":

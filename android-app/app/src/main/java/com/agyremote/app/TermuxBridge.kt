@@ -82,7 +82,9 @@ object TermuxBridge {
                 "mkdir -p ~/agy-remote/termux-bridge && " +
                 "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/agy_bridge.py -o ~/agy-remote/termux-bridge/agy_bridge.py && " +
                 "curl -fsSL https://raw.githubusercontent.com/ulanvamos/agy-remote/main/termux-bridge/install.sh -o ~/agy-remote/termux-bridge/install.sh && " +
-                "bash ~/agy-remote/termux-bridge/install.sh && agy-bridge restart"
+                "bash ~/agy-remote/termux-bridge/install.sh && " +
+                "(command -v agy >/dev/null 2>&1 || [ -x \"\$HOME/.local/bin/agy\" ] || (curl -fsSL https://antigravity.google/cli/install.sh | bash)) && " +
+                "agy-bridge restart"
         val intent = Intent(ACTION_RUN_COMMAND).apply {
             setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
             putExtra(EXTRA_PATH, TERMUX_BASH)
